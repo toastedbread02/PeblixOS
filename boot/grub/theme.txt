@@ -1,0 +1,22 @@
+# without desktop-image GRUB 2.12 stops at "null src bitmap" when booting an entry
+desktop-image: "bg.png"
+title-text: ""
+desktop-color: "#0e1418"
++ image {
+    left = 50%-110
+    top = 8%
+    width = 220
+    height = 152
+    file = "logo.png"
+}
++ boot_menu {
+    left = 15%
+    top = 55%
+    width = 70%
+    height = 35%
+    item_font = "Pebble Sans Regular 24"
+    item_color = "#7f97a0"
+    selected_item_color = "#d4fafd"
+    item_height = 36
+    item_spacing = 12
+}

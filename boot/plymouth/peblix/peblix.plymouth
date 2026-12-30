@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=PeblixOS
+Description=A pebble drops into still water
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/peblix
+ScriptFile=/usr/share/plymouth/themes/peblix/peblix.script

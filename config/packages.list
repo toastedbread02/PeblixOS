@@ -1,0 +1,11 @@
+systemd-sysv
+udev
+dbus
+sudo
+live-boot
+live-boot-initramfs-tools
+initramfs-tools
+plymouth
+plymouth-themes
+kbd
+zstd

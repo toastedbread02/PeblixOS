@@ -1,0 +1,10 @@
+[Unit]
+Description=Report a successful boot on the serial port (used by tests/boot-test.py)
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=-/bin/sh -c 'echo PEBLIX-BOOT-OK > /dev/ttyS0'
+
+[Install]
+WantedBy=multi-user.target

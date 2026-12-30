@@ -1,0 +1,23 @@
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  iso:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Debian ISO
+        run: |
+          docker run --privileged -v "$PWD:/src" -w /src debian:trixie bash -c '
+            apt-get update && apt-get install -y debootstrap squashfs-tools xorriso grub-pc-bin grub-efi-amd64-bin grub-common mtools curl ca-certificates &&
+            WORK=/tmp/build ./build.sh'
+      - name: Boot test
+        run: |
+          sudo apt-get update && sudo apt-get install -y qemu-system-x86
+          sudo python3 tests/boot-test.py out/*.iso
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: peblixos-iso
+          path: |
+            out/*.iso
+            test-output/

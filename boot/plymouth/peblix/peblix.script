@@ -1,0 +1,71 @@
+# A pebble falls, squashes on landing, sends out ripples, then the name surfaces.
+Window.SetBackgroundTopColor(0.055, 0.078, 0.094);
+Window.SetBackgroundBottomColor(0.055, 0.078, 0.094);
+W = Window.GetWidth();
+H = Window.GetHeight();
+
+pebble.src = Image("pebble.png");
+ph = H * 0.26;
+pw = pebble.src.GetWidth() * ph / pebble.src.GetHeight();
+pebble.still = pebble.src.Scale(pw, ph);
+pebble.sprite = Sprite(pebble.still);
+ground = H * 0.56;
+
+ring.src = Image("ring.png");
+for (i = 0; i < 3; i++) { ripple[i] = Sprite(); ripple[i].SetOpacity(0); }
+
+word.src = Image("word.png");
+wh = H * 0.058;
+ww = word.src.GetWidth() * wh / word.src.GetHeight();
+word.sprite = Sprite(word.src.Scale(ww, wh));
+word.sprite.SetOpacity(0);
+
+dot.src = Image("dot.png");
+ds = H * 0.011;
+for (i = 0; i < 3; i++) {
+    dot[i] = Sprite(dot.src.Scale(ds, ds));
+    dot[i].SetPosition(W / 2 + (i - 1) * ds * 2.6 - ds / 2, H * 0.84, 2);
+    dot[i].SetOpacity(0);
+}
+
+t = 0;
+fun refresh() {
+    t++;
+    sw = pw; sh = ph; bottom = ground;
+    if (t < 32) {                      # falling
+        p = t / 32;
+        bottom = ground * p * p;
+        pebble.sprite.SetImage(pebble.still);
+    } else if (t < 82) {               # landing wobble
+        d = 1 - (t - 32) / 50;
+        q = 0.2 * d * d * Math.Cos((t - 32) * 0.38);
+        sw = pw * (1 + q); sh = ph * (1 - q);
+        pebble.sprite.SetImage(pebble.src.Scale(sw, sh));
+    } else {                           # gentle float
+        if (t == 82) pebble.sprite.SetImage(pebble.still);
+        bottom = ground - (1 - Math.Cos((t - 82) * 0.05)) * H * 0.006;
+    }
+    pebble.sprite.SetPosition(W / 2 - sw / 2, bottom - sh, 2);
+
+    for (i = 0; i < 3; i++) {
+        age = t - 32 - i * 14;
+        if (age >= 0 && age < 60) {
+            rw = pw * (0.8 + age / 30);
+            rh = rw / 4;
+            ripple[i].SetImage(ring.src.Scale(rw, rh));
+            ripple[i].SetPosition(W / 2 - rw / 2, ground - rh / 2, 1);
+            ripple[i].SetOpacity(0.7 * (1 - age / 60));
+        } else {
+            ripple[i].SetOpacity(0);
+        }
+    }
+
+    f = Math.Clamp((t - 58) / 35, 0, 1);
+    word.sprite.SetOpacity(f);
+    word.sprite.SetPosition(W / 2 - ww / 2, H * 0.63 + (1 - f) * (1 - f) * H * 0.03, 2);
+
+    if (t > 100)
+        for (i = 0; i < 3; i++)
+            dot[i].SetOpacity(0.25 + 0.75 * Math.Max(0, Math.Sin((t - 100) * 0.09 - i * 0.9)));
+}
+Plymouth.SetRefreshFunction(refresh);
