@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Boots the ISO in QEMU, saves screenshots. Passes when the OS reports a successful boot,
-the desktop appears, its terminal window can be dragged, and the panel button opens a second one."""
+the desktop appears, its terminal window can be dragged, and the dock icon opens a second one."""
 import json, os, re, socket, subprocess, sys, time
 iso = sys.argv[1]; out = sys.argv[2] if len(sys.argv) > 2 else 'test-output'
 timeout = int(os.environ.get('TIMEOUT', 240)); os.makedirs(out, exist_ok=True)
@@ -45,10 +45,11 @@ def window(shot):
             if row[x*3:x*3+3] == TITLEBAR and row[x*3:x*3+60] == TITLEBAR*20: return x, y
 
 def panel_button(shot):
-    """A point inside the panel's Terminal button, or None."""
-    w, _, rgb = shot
-    at = rgb[:w*60*3].find(BUTTON * 40)
-    if at >= 0: return at // 3 % w + 8, at // 3 // w + 3
+    """A point inside the dock's Terminal icon, or None."""
+    w, h, rgb = shot
+    top = h - 100
+    at = rgb[w*top*3:].find(BUTTON * 40)
+    if at >= 0: return at // 3 % w + 8, top + at // 3 // w + 3
 
 def mouse(shot, x, y, down=None):
     w, h, _ = shot
@@ -72,12 +73,12 @@ try:
             print(f'window title bar: {before} -> {after}')
             ok = bool(after) and abs(after[0]-before[0]-200) <= 4 and abs(after[1]-before[1]-100) <= 4
             shot = screen(); spot = panel_button(shot)
-            print(f'panel button: {spot}')
+            print(f'dock icon: {spot}')
             if ok and spot:
                 old = window(shot)
                 mouse(shot, *spot); mouse(shot, *spot, True); mouse(shot, *spot, False); time.sleep(10)
                 new = window(screen())  # only the focused window has the bright title bar
-                print(f'focused window after button click: {old} -> {new}')
+                print(f'focused window after dock click: {old} -> {new}')
                 ok = bool(new) and abs(new[0]-old[0]) + abs(new[1]-old[1]) > 40
             else: ok = False
             if not ok: break
