@@ -9,3 +9,8 @@ plymouth
 plymouth-themes
 kbd
 zstd
+libwlroots-0.18
+foot
+fonts-dejavu-core
+libpam-systemd
+polkitd

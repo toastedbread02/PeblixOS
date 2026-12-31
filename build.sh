@@ -13,15 +13,28 @@ FONT=rootfs/usr/share/fonts/truetype/pebble/PebbleSans.ttf
 [ -f $FONT ] || curl -fL -o $FONT https://raw.githubusercontent.com/toastedbread02/PebbleSans/main/PebbleSans.ttf
 [ "$(id -u)" = 0 ] || { echo "run as root"; exit 1; }
 
-unmount() { for m in dev/pts dev proc sys; do umount "$ROOT/$m" 2>/dev/null || true; done; }
+BUILD=$WORK/buildroot
+unmount() { for r in "$ROOT" "$BUILD"; do for m in dev/pts dev proc sys; do umount "$r/$m" 2>/dev/null || true; done; done; }
+mounts() { mount -t proc proc "$1/proc"; mount -t sysfs sys "$1/sys"; mount --bind /dev "$1/dev"; mount --bind /dev/pts "$1/dev/pts"; }
 trap unmount EXIT
 unmount
 rm -rf "$WORK"; mkdir -p "$WORK"/iso/{live,boot/grub} "$(dirname "$ISO")"
 
 debootstrap --variant=minbase "$SUITE" "$ROOT" "$MIRROR"
 echo "deb $MIRROR $SUITE ${APT_AREAS//,/ }" > "$ROOT/etc/apt/sources.list"
-mount -t proc proc "$ROOT/proc"; mount -t sysfs sys "$ROOT/sys"
-mount --bind /dev "$ROOT/dev"; mount --bind /dev/pts "$ROOT/dev/pts"
+export DEBIAN_FRONTEND=noninteractive
+
+# compile the compositor in a throwaway copy, so compilers never end up on the ISO
+cp -a "$ROOT" "$BUILD"
+mounts "$BUILD"
+chroot "$BUILD" apt-get update
+chroot "$BUILD" apt-get install -y --no-install-recommends gcc libc6-dev pkgconf libwlroots-0.18-dev libwayland-bin wayland-protocols libxkbcommon-dev
+cp shell/peblix-wm.c "$BUILD/tmp/"
+chroot "$BUILD" bash -ec 'cd /tmp
+    wayland-scanner server-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.h
+    cc -O2 -Wall -DWLR_USE_UNSTABLE -I. peblix-wm.c -o peblix-wm $(pkg-config --cflags --libs wlroots-0.18 wayland-server xkbcommon)'
+
+mounts "$ROOT"
 
 # our files go in first so the initramfs is generated with them
 cp -a rootfs/. "$ROOT/"
@@ -32,9 +45,9 @@ ln -sf ../peblix-boot-marker.service "$ROOT/etc/systemd/system/multi-user.target
 mkdir -p "$ROOT/usr/share/plymouth/themes"
 cp -r boot/plymouth/peblix "$ROOT/usr/share/plymouth/themes/"
 
-export DEBIAN_FRONTEND=noninteractive
 chroot "$ROOT" apt-get update
 chroot "$ROOT" apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $(cat config/packages.list) "$KERNEL"
+install -m755 "$BUILD/tmp/peblix-wm" "$ROOT/usr/bin/peblix-wm"
 chroot "$ROOT" useradd -m -G sudo -s /bin/bash peblix
 echo peblix:peblix | chroot "$ROOT" chpasswd        # live-session password
 echo peblixos > "$ROOT/etc/hostname"

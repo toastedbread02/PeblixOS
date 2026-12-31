@@ -7,3 +7,12 @@ Test: `python3 tests/boot-test.py out/*.iso` (needs qemu-system-x86).
 Or push to GitHub: `.github/workflows/build.yml` builds, boot-tests and uploads the ISO.
 Live login: peblix / peblix.
 UTM (Intel Mac): New > Virtualize > Linux > pick the ISO, 2 GB+ RAM. Display: virtio-vga (not the -gl one).
+
+## Desktop (Stage 2)
+
+`shell/peblix-wm.c` is the compositor (wlroots 0.18). `build.sh` compiles it inside a throwaway
+chroot. It starts automatically on tty1; log: `/tmp/peblix-wm.log`. Terminal look: `rootfs/etc/xdg/foot/foot.ini`.
+Keys: Alt+Return new terminal, Alt+drag move, Alt+F1 cycle windows, Ctrl+Alt+Backspace quit.
+
+Test (needs `qemu-system-x86`): `python3 tests/boot-test.py out/*.iso` checks that the system boots,
+the desktop appears and the window can be dragged.

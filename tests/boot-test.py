@@ -1,22 +1,71 @@
 #!/usr/bin/env python3
-"""Boots the ISO in QEMU, saves screenshots, passes when the OS reports a successful boot."""
-import os, socket, subprocess, sys, time
+"""Boots the ISO in QEMU, saves screenshots. Passes when the OS reports a successful boot,
+the desktop appears, and its terminal window can be dragged with the mouse."""
+import json, os, re, socket, subprocess, sys, time
 iso = sys.argv[1]; out = sys.argv[2] if len(sys.argv) > 2 else 'test-output'
 timeout = int(os.environ.get('TIMEOUT', 240)); os.makedirs(out, exist_ok=True)
 log, sock = f'{out}/serial.log', '/tmp/peblix-qemu.sock'
 accel = ['-enable-kvm'] if os.access('/dev/kvm', os.W_OK) else []
 fw = ['-bios', os.environ['BIOS']] if os.environ.get('BIOS') else []
 q = subprocess.Popen(['qemu-system-x86_64', '-m', '2048', '-cdrom', iso, '-vga', 'none', '-device', 'virtio-vga',
-    '-display', 'none', '-serial', f'file:{log}', '-monitor', f'unix:{sock},server,nowait', '-no-reboot', *accel, *fw])
-time.sleep(2); m = socket.socket(socket.AF_UNIX); m.connect(sock)
-start, n, ok, after = time.time(), 0, False, 0
+    '-display', 'none', '-serial', f'file:{log}', '-no-reboot', '-device', 'qemu-xhci', '-device', 'usb-tablet',
+    '-qmp', f'unix:{sock}.qmp,server,nowait', *accel, *fw])
+time.sleep(2)
+p = socket.socket(socket.AF_UNIX); p.connect(sock + '.qmp'); qmp = p.makefile('rw')
+
+def command(name, **args):
+    qmp.write(json.dumps({'execute': name, 'arguments': args}) + '\n'); qmp.flush()
+    while True:
+        reply = json.loads(qmp.readline())
+        if 'return' in reply or 'error' in reply:
+            assert 'error' not in reply, reply
+            return
+
+qmp.readline(); command('qmp_capabilities')
+BACKGROUND, TITLEBAR = bytes((250, 247, 242)), bytes((95, 143, 153))
+n = 0
+
+def screen():
+    """(width, height, rgb) of a fresh screenshot."""
+    global n
+    path = f'{os.path.abspath(out)}/{n:03}.ppm'; n += 1
+    command('screendump', filename=path)
+    data = open(path, 'rb').read()
+    head = re.match(rb'P6\s+(\d+)\s+(\d+)\s+255\s', data)
+    return int(head[1]), int(head[2]), data[head.end():]
+
+def window(shot):
+    """Top-left corner of the title bar, or None if there's no desktop with a window."""
+    w, h, rgb = shot
+    if rgb[-3:] != BACKGROUND: return None
+    for y in range(h):
+        row = rgb[y*w*3:(y+1)*w*3]
+        for x in range(w):
+            if row[x*3:x*3+3] == TITLEBAR and row[x*3:x*3+60] == TITLEBAR*20: return x, y
+
+def mouse(shot, x, y, down=None):
+    w, h, _ = shot
+    events = [{'type': 'abs', 'data': {'axis': a, 'value': int(v * 32767 / size)}} for a, v, size in (('x', x, w), ('y', y, h))]
+    if down is not None: events.append({'type': 'btn', 'data': {'down': down, 'button': 'left'}})
+    command('input-send-event', events=events); time.sleep(1)
+
+start, booted, ok = time.time(), False, False
 try:
-    while time.time() - start < timeout and after < 3:
+    while time.time() - start < timeout and not ok:
         time.sleep(float(os.environ.get('EVERY', 3)))
-        m.sendall(f'screendump {os.path.abspath(out)}/{n:03}.ppm\n'.encode()); n += 1
-        ok = ok or (os.path.exists(log) and b'PEBLIX-BOOT-OK' in open(log, 'rb').read())
-        after += ok
+        shot = screen()
+        booted = booted or (os.path.exists(log) and b'PEBLIX-BOOT-OK' in open(log, 'rb').read())
+        before = booted and window(shot)
+        if before:
+            time.sleep(5); shot = screen(); before = window(shot)
+            x, y = before[0] + 60, before[1] + 12
+            mouse(shot, x, y); mouse(shot, x, y, True); mouse(shot, x + 100, y + 50); mouse(shot, x + 200, y + 100)
+            mouse(shot, x + 200, y + 100, False); time.sleep(3)
+            after = window(screen())
+            print(f'window title bar: {before} -> {after}')
+            ok = bool(after) and abs(after[0]-before[0]-200) <= 4 and abs(after[1]-before[1]-100) <= 4
+            if not ok: break
 finally:
     q.kill()
-print(('PASS' if ok else 'FAIL') + f' after {time.time()-start:.0f}s, {n} screenshots in {out}/')
+print(('PASS' if ok else 'FAIL') + f' after {time.time()-start:.0f}s, booted={booted}, {n} screenshots in {out}/')
 sys.exit(0 if ok else 1)
