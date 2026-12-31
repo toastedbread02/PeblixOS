@@ -25,6 +25,7 @@
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -36,6 +37,8 @@ enum tinywl_cursor_mode {
 };
 
 struct tinywl_server {
+	struct wlr_scene_tree *windows, *panels; /* panels stay above windows */
+	struct wl_listener new_layer_surface;
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
 	struct wlr_renderer *renderer;
@@ -118,6 +121,31 @@ static void spawn(const char *cmd) {
 		execl("/bin/sh", "/bin/sh", "-c", cmd, (void *)NULL);
 		_exit(127);
 	}
+}
+
+struct peblix_layer {
+	struct tinywl_server *server;
+	struct wlr_scene_layer_surface_v1 *scene;
+	struct wl_listener commit, destroy;
+};
+
+static void layer_commit(struct wl_listener *listener, void *data) {
+	struct peblix_layer *layer = wl_container_of(listener, layer, commit);
+	struct wlr_layer_surface_v1 *ls = layer->scene->layer_surface;
+	if (!ls->initial_commit) {
+		return;
+	}
+	struct wlr_box full = {0};
+	wlr_output_effective_resolution(ls->output, &full.width, &full.height);
+	struct wlr_box usable = full;
+	wlr_scene_layer_surface_v1_configure(layer->scene, &full, &usable);
+}
+
+static void layer_destroy(struct wl_listener *listener, void *data) {
+	struct peblix_layer *layer = wl_container_of(listener, layer, destroy);
+	wl_list_remove(&layer->commit.link);
+	wl_list_remove(&layer->destroy.link);
+	free(layer);
 }
 
 static void focus_toplevel(struct tinywl_toplevel *toplevel, struct wlr_surface *surface) {
@@ -386,7 +414,7 @@ static struct tinywl_toplevel *desktop_toplevel_at(
 	while (tree != NULL && tree->node.data == NULL) {
 		tree = tree->node.parent;
 	}
-	return tree->node.data;
+	return tree ? tree->node.data : NULL; /* NULL for the panel */
 }
 
 static void reset_cursor_mode(struct tinywl_server *server) {
@@ -400,7 +428,7 @@ static void process_cursor_move(struct tinywl_server *server, uint32_t time) {
 	struct tinywl_toplevel *toplevel = server->grabbed_toplevel;
 	wlr_scene_node_set_position(&toplevel->scene_tree->node,
 		server->cursor->x - server->grab_x,
-		server->cursor->y - server->grab_y);
+		server->cursor->y - server->grab_y < 90 ? 90 : server->cursor->y - server->grab_y);
 }
 
 static void process_cursor_resize(struct tinywl_server *server, uint32_t time) {
@@ -832,6 +860,26 @@ static void xdg_toplevel_request_fullscreen(
 	}
 }
 
+static void server_new_layer_surface(struct wl_listener *listener, void *data) {
+	struct tinywl_server *server = wl_container_of(listener, server, new_layer_surface);
+	struct wlr_layer_surface_v1 *ls = data;
+	if (!ls->output) { /* shortcut: one screen; multi-monitor comes with display settings */
+		if (wl_list_empty(&server->outputs)) {
+			wlr_layer_surface_v1_destroy(ls);
+			return;
+		}
+		struct tinywl_output *output = wl_container_of(server->outputs.next, output, link);
+		ls->output = output->wlr_output;
+	}
+	struct peblix_layer *layer = calloc(1, sizeof(*layer));
+	layer->server = server;
+	layer->scene = wlr_scene_layer_surface_v1_create(server->panels, ls);
+	layer->commit.notify = layer_commit;
+	wl_signal_add(&ls->surface->events.commit, &layer->commit);
+	layer->destroy.notify = layer_destroy;
+	wl_signal_add(&ls->events.destroy, &layer->destroy);
+}
+
 static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	/* This event is raised when a client creates a new toplevel (application window). */
 	struct tinywl_server *server = wl_container_of(listener, server, new_xdg_toplevel);
@@ -842,7 +890,7 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data) {
 	toplevel->server = server;
 	toplevel->xdg_toplevel = xdg_toplevel;
 	toplevel->scene_tree =
-		wlr_scene_xdg_surface_create(&toplevel->server->scene->tree, xdg_toplevel->base);
+		wlr_scene_xdg_surface_create(toplevel->server->windows, xdg_toplevel->base);
 	toplevel->scene_tree->node.data = toplevel;
 	xdg_toplevel->base->data = toplevel->scene_tree;
 
@@ -1007,6 +1055,12 @@ int main(int argc, char *argv[]) {
 	/* warm white #faf7f2; shortcut: one oversized rect, resize per output past 8K */
 	const float background[4] = {250 / 255.f, 247 / 255.f, 242 / 255.f, 1};
 	wlr_scene_rect_create(&server.scene->tree, 8192, 8192, background);
+
+	server.windows = wlr_scene_tree_create(&server.scene->tree);
+	server.panels = wlr_scene_tree_create(&server.scene->tree);
+	struct wlr_layer_shell_v1 *layer_shell = wlr_layer_shell_v1_create(server.wl_display, 4);
+	server.new_layer_surface.notify = server_new_layer_surface;
+	wl_signal_add(&layer_shell->events.new_surface, &server.new_layer_surface);
 
 	/* Set up xdg-shell version 3. The xdg-shell is a Wayland protocol which is
 	 * used for application windows. For more detail on shells, refer to

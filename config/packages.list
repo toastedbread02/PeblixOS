@@ -14,3 +14,5 @@ foot
 fonts-dejavu-core
 libpam-systemd
 polkitd
+libcairo2
+tzdata

@@ -16,3 +16,5 @@ Keys: Alt+Return new terminal, Alt+drag move, Alt+F1 cycle windows, Ctrl+Alt+Bac
 
 Test (needs `qemu-system-x86`): `python3 tests/boot-test.py out/*.iso` checks that the system boots,
 the desktop appears and the window can be dragged.
+
+`shell/peblix-panel.c` is the top panel (layer-shell + cairo). The clock uses Europe/Zurich; build with `TIMEZONE=Area/City` to change it.

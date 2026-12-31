@@ -28,11 +28,17 @@ export DEBIAN_FRONTEND=noninteractive
 cp -a "$ROOT" "$BUILD"
 mounts "$BUILD"
 chroot "$BUILD" apt-get update
-chroot "$BUILD" apt-get install -y --no-install-recommends gcc libc6-dev pkgconf libwlroots-0.18-dev libwayland-bin wayland-protocols libxkbcommon-dev
-cp shell/peblix-wm.c "$BUILD/tmp/"
+chroot "$BUILD" apt-get install -y --no-install-recommends gcc libc6-dev pkgconf libwlroots-0.18-dev libwayland-dev libwayland-bin libcairo2-dev wayland-protocols libxkbcommon-dev
+cp shell/*.c shell/*.xml "$BUILD/tmp/"
 chroot "$BUILD" bash -ec 'cd /tmp
     wayland-scanner server-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.h
-    cc -O2 -Wall -DWLR_USE_UNSTABLE -I. peblix-wm.c -o peblix-wm $(pkg-config --cflags --libs wlroots-0.18 wayland-server xkbcommon)'
+    wayland-scanner server-header wlr-layer-shell-unstable-v1.xml wlr-layer-shell-unstable-v1-protocol.h
+    cc -O2 -Wall -DWLR_USE_UNSTABLE -I. peblix-wm.c -o peblix-wm $(pkg-config --cflags --libs wlroots-0.18 wayland-server xkbcommon)
+    xml=wlr-layer-shell-unstable-v1.xml
+    wayland-scanner client-header $xml layer-shell.h
+    wayland-scanner private-code $xml layer-shell.c
+    wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell.c
+    cc -O2 -Wall -I. peblix-panel.c layer-shell.c xdg-shell.c -o peblix-panel $(pkg-config --cflags --libs wayland-client cairo)'
 
 mounts "$ROOT"
 
@@ -47,7 +53,8 @@ cp -r boot/plymouth/peblix "$ROOT/usr/share/plymouth/themes/"
 
 chroot "$ROOT" apt-get update
 chroot "$ROOT" apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $(cat config/packages.list) "$KERNEL"
-install -m755 "$BUILD/tmp/peblix-wm" "$ROOT/usr/bin/peblix-wm"
+install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$ROOT/usr/bin/"
+ln -sf "/usr/share/zoneinfo/${TIMEZONE:-Europe/Zurich}" "$ROOT/etc/localtime" # until Settings can change it
 chroot "$ROOT" useradd -m -G sudo -s /bin/bash peblix
 echo peblix:peblix | chroot "$ROOT" chpasswd        # live-session password
 echo peblixos > "$ROOT/etc/hostname"
