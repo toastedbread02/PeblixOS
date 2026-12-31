@@ -55,6 +55,7 @@ chroot "$ROOT" apt-get update
 chroot "$ROOT" apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $(cat config/packages.list) "$KERNEL"
 install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$ROOT/usr/bin/"
 ln -sf "/usr/share/zoneinfo/${TIMEZONE:-Europe/Zurich}" "$ROOT/etc/localtime" # until Settings can change it
+echo '[ -r ~/.config/peblix/timezone ] && export TZ=$(cat ~/.config/peblix/timezone)' >> "$ROOT/etc/bash.bashrc"
 chroot "$ROOT" useradd -m -G sudo -s /bin/bash peblix
 echo peblix:peblix | chroot "$ROOT" chpasswd        # live-session password
 echo peblixos > "$ROOT/etc/hostname"

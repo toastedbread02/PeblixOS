@@ -291,6 +291,38 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data) {
 	free(keyboard);
 }
 
+/* ~/.config/peblix/keyboard holds "layout" or "layout variant"; none means us */
+static void apply_layout(struct wlr_keyboard *wlr_keyboard) {
+	char path[512], layout[32] = "us", variant[32] = "";
+	const char *home = getenv("HOME");
+	snprintf(path, sizeof(path), "%s/.config/peblix/keyboard", home ? home : "");
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%31s %31s", layout, variant) < 1) {
+			strcpy(layout, "us");
+		}
+		fclose(f);
+	}
+	struct xkb_rule_names names = {.layout = layout, .variant = variant};
+	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, &names,
+		XKB_KEYMAP_COMPILE_NO_FLAGS);
+	if (keymap) {
+		wlr_keyboard_set_keymap(wlr_keyboard, keymap);
+		xkb_keymap_unref(keymap);
+	}
+	xkb_context_unref(context);
+}
+
+static int reload_layout(int signal_number, void *data) {
+	struct tinywl_server *server = data;
+	struct tinywl_keyboard *keyboard;
+	wl_list_for_each(keyboard, &server->keyboards, link) {
+		apply_layout(keyboard->wlr_keyboard);
+	}
+	return 0;
+}
+
 static void server_new_keyboard(struct tinywl_server *server,
 		struct wlr_input_device *device) {
 	struct wlr_keyboard *wlr_keyboard = wlr_keyboard_from_input_device(device);
@@ -299,15 +331,7 @@ static void server_new_keyboard(struct tinywl_server *server,
 	keyboard->server = server;
 	keyboard->wlr_keyboard = wlr_keyboard;
 
-	/* We need to prepare an XKB keymap and assign it to the keyboard. This
-	 * assumes the defaults (e.g. layout = "us"). */
-	struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	struct xkb_keymap *keymap = xkb_keymap_new_from_names(context, NULL,
-		XKB_KEYMAP_COMPILE_NO_FLAGS);
-
-	wlr_keyboard_set_keymap(wlr_keyboard, keymap);
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(context);
+	apply_layout(wlr_keyboard);
 	wlr_keyboard_set_repeat_info(wlr_keyboard, 25, 600);
 
 	/* Here we set up listeners for keyboard events. */
@@ -473,14 +497,34 @@ static void process_cursor_resize(struct tinywl_server *server, uint32_t time) {
 		}
 	}
 
-	struct wlr_box geo_box;
-	wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo_box);
 	wlr_scene_node_set_position(&toplevel->scene_tree->node,
-		new_left - geo_box.x, new_top - geo_box.y);
+		new_left, new_top);
 
 	int new_width = new_right - new_left;
 	int new_height = new_bottom - new_top;
 	wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, new_width, new_height);
+}
+
+static void begin_interactive(struct tinywl_toplevel *toplevel,
+		enum tinywl_cursor_mode mode, uint32_t edges);
+
+/* The window edge under the pointer, if any: 8px outside to 4px inside the window. */
+static struct tinywl_toplevel *edge_at(struct tinywl_server *server, uint32_t *edges) {
+	double x = server->cursor->x, y = server->cursor->y;
+	struct tinywl_toplevel *t;
+	wl_list_for_each(t, &server->toplevels, link) { /* front to back */
+		struct wlr_box geo;
+		wlr_xdg_surface_get_geometry(t->xdg_toplevel->base, &geo);
+		double l = t->scene_tree->node.x, u = t->scene_tree->node.y;
+		double r = l + geo.width, d = u + geo.height;
+		if (x < l - 8 || x >= r + 8 || y < u - 8 || y >= d + 8) {
+			continue;
+		}
+		*edges = (x < l + 4 ? WLR_EDGE_LEFT : x >= r - 4 ? WLR_EDGE_RIGHT : 0) |
+			(y < u + 4 ? WLR_EDGE_TOP : y >= d - 4 ? WLR_EDGE_BOTTOM : 0);
+		return *edges ? t : NULL; /* inside a window: it covers the ones behind */
+	}
+	return NULL;
 }
 
 static void process_cursor_motion(struct tinywl_server *server, uint32_t time) {
@@ -497,6 +541,12 @@ static void process_cursor_motion(struct tinywl_server *server, uint32_t time) {
 	double sx, sy;
 	struct wlr_seat *seat = server->seat;
 	struct wlr_surface *surface = NULL;
+	uint32_t edges = 0;
+	if (seat->pointer_state.button_count == 0 && edge_at(server, &edges)) {
+		wlr_seat_pointer_clear_focus(seat);
+		wlr_cursor_set_xcursor(server->cursor, server->cursor_mgr, wlr_xcursor_get_resize_name(edges));
+		return;
+	}
 	struct tinywl_toplevel *toplevel = desktop_toplevel_at(server,
 			server->cursor->x, server->cursor->y, &surface, &sx, &sy);
 	if (!toplevel) {
@@ -579,6 +629,14 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 			server->grab_y = server->cursor->y - target->scene_tree->node.y;
 			return;
 		}
+	}
+	uint32_t edges = 0;
+	struct tinywl_toplevel *edge = edge_at(server, &edges);
+	if (edge && server->seat->pointer_state.button_count == 0 &&
+			event->button == BTN_LEFT && event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		focus_toplevel(edge, edge->xdg_toplevel->base->surface);
+		begin_interactive(edge, TINYWL_CURSOR_RESIZE, edges);
+		return;
 	}
 	/* Notify the client with pointer focus that a button press has occurred */
 	wlr_seat_pointer_notify_button(server->seat,
@@ -779,13 +837,6 @@ static void begin_interactive(struct tinywl_toplevel *toplevel,
 	 * compositor stops propegating pointer events to clients and instead
 	 * consumes them itself, to move or resize windows. */
 	struct tinywl_server *server = toplevel->server;
-	struct wlr_surface *focused_surface =
-		server->seat->pointer_state.focused_surface;
-	if (!focused_surface || toplevel->xdg_toplevel->base->surface !=
-			wlr_surface_get_root_surface(focused_surface)) {
-		/* Deny move/resize requests from unfocused clients. */
-		return;
-	}
 	server->grabbed_toplevel = toplevel;
 	server->cursor_mode = mode;
 
@@ -796,16 +847,16 @@ static void begin_interactive(struct tinywl_toplevel *toplevel,
 		struct wlr_box geo_box;
 		wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &geo_box);
 
-		double border_x = (toplevel->scene_tree->node.x + geo_box.x) +
+		double border_x = toplevel->scene_tree->node.x +
 			((edges & WLR_EDGE_RIGHT) ? geo_box.width : 0);
-		double border_y = (toplevel->scene_tree->node.y + geo_box.y) +
+		double border_y = toplevel->scene_tree->node.y +
 			((edges & WLR_EDGE_BOTTOM) ? geo_box.height : 0);
 		server->grab_x = server->cursor->x - border_x;
 		server->grab_y = server->cursor->y - border_y;
 
 		server->grab_geobox = geo_box;
-		server->grab_geobox.x += toplevel->scene_tree->node.x;
-		server->grab_geobox.y += toplevel->scene_tree->node.y;
+		server->grab_geobox.x = toplevel->scene_tree->node.x;
+		server->grab_geobox.y = toplevel->scene_tree->node.y;
 
 		server->resize_edges = edges;
 	}
@@ -819,7 +870,9 @@ static void xdg_toplevel_request_move(
 	 * provided serial against a list of button press serials sent to this
 	 * client, to prevent the client from requesting this whenever they want. */
 	struct tinywl_toplevel *toplevel = wl_container_of(listener, toplevel, request_move);
-	begin_interactive(toplevel, TINYWL_CURSOR_MOVE, 0);
+	if (toplevel->server->seat->pointer_state.button_count > 0) {
+		begin_interactive(toplevel, TINYWL_CURSOR_MOVE, 0);
+	}
 }
 
 static void xdg_toplevel_request_resize(
@@ -831,7 +884,9 @@ static void xdg_toplevel_request_resize(
 	 * client, to prevent the client from requesting this whenever they want. */
 	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct tinywl_toplevel *toplevel = wl_container_of(listener, toplevel, request_resize);
-	begin_interactive(toplevel, TINYWL_CURSOR_RESIZE, event->edges);
+	if (toplevel->server->seat->pointer_state.button_count > 0) {
+		begin_interactive(toplevel, TINYWL_CURSOR_RESIZE, event->edges);
+	}
 }
 
 static void xdg_toplevel_request_maximize(
@@ -1055,6 +1110,12 @@ int main(int argc, char *argv[]) {
 	/* warm white #faf7f2; shortcut: one oversized rect, resize per output past 8K */
 	const float background[4] = {250 / 255.f, 247 / 255.f, 242 / 255.f, 1};
 	wlr_scene_rect_create(&server.scene->tree, 8192, 8192, background);
+
+	/* the setup screen sends SIGHUP after changing the keyboard layout */
+	char pid[16];
+	snprintf(pid, sizeof(pid), "%d", (int)getpid());
+	setenv("PEBLIX_WM_PID", pid, true);
+	wl_event_loop_add_signal(wl_display_get_event_loop(server.wl_display), SIGHUP, reload_layout, &server);
 
 	server.windows = wlr_scene_tree_create(&server.scene->tree);
 	server.panels = wlr_scene_tree_create(&server.scene->tree);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Boots the ISO in QEMU, saves screenshots. Passes when the OS reports a successful boot,
-the desktop appears, its terminal window can be dragged, and the dock icon opens a second one."""
+the desktop appears, its terminal window can be dragged, the dock icon opens a second one, and a window edge resizes it.
+It first clicks through the setup screen."""
 import json, os, re, socket, subprocess, sys, time
 iso = sys.argv[1]; out = sys.argv[2] if len(sys.argv) > 2 else 'test-output'
 timeout = int(os.environ.get('TIMEOUT', 240)); os.makedirs(out, exist_ok=True)
@@ -24,6 +25,7 @@ def command(name, **args):
 qmp.readline(); command('qmp_capabilities')
 BACKGROUND, TITLEBAR = bytes((250, 247, 242)), bytes((95, 143, 153))
 BUTTON = bytes((212, 244, 246))
+NEXT = bytes((120, 205, 214))
 n = 0
 
 def screen():
@@ -44,6 +46,17 @@ def window(shot):
         for x in range(w):
             if row[x*3:x*3+3] == TITLEBAR and row[x*3:x*3+60] == TITLEBAR*20: return x, y
 
+def next_button(shot):
+    """A point inside the setup screen's Next/Start button, or None."""
+    w, _, rgb = shot
+    at = rgb.find(NEXT * 60)
+    if at >= 0: return at // 3 % w + 5, at // 3 // w + 5
+
+def title_width(shot, corner):
+    w, _, rgb = shot
+    x, y = corner
+    return rgb[(y*w+x)*3:(y+1)*w*3].count(TITLEBAR)
+
 def panel_button(shot):
     """A point inside the dock's Terminal icon, or None."""
     w, h, rgb = shot
@@ -63,6 +76,10 @@ try:
         time.sleep(float(os.environ.get('EVERY', 3)))
         shot = screen()
         booted = booted or (os.path.exists(log) and b'PEBLIX-BOOT-OK' in open(log, 'rb').read())
+        spot = next_button(shot) if booted else None
+        if spot:
+            mouse(shot, *spot); mouse(shot, *spot, True); mouse(shot, *spot, False); time.sleep(3)
+            continue
         before = booted and window(shot)
         if before:
             time.sleep(5); shot = screen(); before = window(shot)
@@ -81,6 +98,15 @@ try:
                 print(f'focused window after dock click: {old} -> {new}')
                 ok = bool(new) and abs(new[0]-old[0]) + abs(new[1]-old[1]) > 40
             else: ok = False
+            if ok:
+                shot = screen(); corner = window(shot); wide = title_width(shot, corner)
+                x, y = corner[0] + wide + 2, corner[1] + 150
+                mouse(shot, x, y); mouse(shot, x, y, True); mouse(shot, x + 60, y); mouse(shot, x + 120, y)
+                mouse(shot, x + 120, y, False); time.sleep(8)
+                shot = screen(); now = window(shot)
+                grown = title_width(shot, now) - wide if now else 0
+                print(f'resize: width grew by {grown}, corner {corner} -> {now}')
+                ok = bool(now) and grown > 80 and abs(now[0]-corner[0]) <= 2 and abs(now[1]-corner[1]) <= 2
             if not ok: break
 finally:
     q.kill()

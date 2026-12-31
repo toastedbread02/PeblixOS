@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws the PeblixOS cursor theme. Run from the repo root; output is committed."""
-import os, struct
+import math, os, struct
 from PIL import Image, ImageDraw
 
 OUT = 'rootfs/usr/share/icons/peblix'
@@ -14,7 +14,17 @@ IBEAM = [[(8, 3.5), (16, 3.5), (16, 5.5), (13, 5.5), (13, 18.5), (16, 18.5), (16
 MOVE = [[(12, 2), (16, 7), (13.2, 7), (13.2, 10.8), (17, 10.8), (17, 8), (22, 12), (17, 16),
          (17, 13.2), (13.2, 13.2), (13.2, 17), (16, 17), (12, 22), (8, 17), (10.8, 17),
          (10.8, 13.2), (7, 13.2), (7, 16), (2, 12), (7, 8), (7, 10.8), (10.8, 10.8), (10.8, 7), (8, 7)]]
+def turn(deg):
+    """A horizontal double arrow rotated around the middle."""
+    base = [(2, 12), (7, 7), (7, 10.6), (17, 10.6), (17, 7), (22, 12), (17, 17), (17, 13.4), (7, 13.4), (7, 17)]
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return [[(12 + (x - 12) * c - (y - 12) * s, 12 + (x - 12) * s + (y - 12) * c) for x, y in base]]
+
 CURSORS = {
+    'ew-resize': (turn(0), (12, 12), ['e-resize', 'w-resize', 'left_side', 'right_side', 'col-resize', 'sb_h_double_arrow']),
+    'ns-resize': (turn(90), (12, 12), ['n-resize', 's-resize', 'top_side', 'bottom_side', 'row-resize', 'sb_v_double_arrow']),
+    'nwse-resize': (turn(45), (12, 12), ['nw-resize', 'se-resize', 'top_left_corner', 'bottom_right_corner']),
+    'nesw-resize': (turn(-45), (12, 12), ['ne-resize', 'sw-resize', 'top_right_corner', 'bottom_left_corner']),
     'default': (ARROW, (4, 3), ['left_ptr', 'pointer', 'hand2', 'arrow']),
     'text': (IBEAM, (12, 12), ['xterm', 'ibeam']),
     'move': (MOVE, (12, 12), ['fleur', 'grabbing', 'all-scroll']),

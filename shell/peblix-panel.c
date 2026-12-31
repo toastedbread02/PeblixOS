@@ -5,7 +5,10 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -20,7 +23,47 @@
 /* dock entries; only things that really exist go here */
 static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}};
 #define APPS ((int)(sizeof(apps) / sizeof(apps[0])))
-static int dock, height = HEIGHT, hover = -1;
+static int dock, welcome, height = HEIGHT, hover = -1;
+
+/* first-run setup screen */
+#define CARD_W 520
+#define CARD_H 500
+static int page, chosen[2] = {0, 0}; /* time zone, keyboard */
+static const char *zones[] = {"Europe/Zurich", "Europe/London", "America/New_York",
+	"America/Los_Angeles", "Asia/Tokyo", "UTC"};
+static const struct { const char *name, *xkb; } layouts[] = {{"US English", "us"},
+	{"Swiss German", "ch"}, {"Swiss German (Mac)", "ch de_mac"}, {"Swiss French", "ch fr"},
+	{"German", "de"}, {"British English", "gb"}};
+#define CHOICES 6
+
+static void config_path(char *out, size_t n, const char *name) {
+	snprintf(out, n, "%s/.config/peblix/%s", getenv("HOME"), name);
+}
+
+static void save(const char *name, const char *value) {
+	char path[512];
+	snprintf(path, sizeof(path), "%s/.config", getenv("HOME"));
+	mkdir(path, 0755);
+	strcat(path, "/peblix");
+	mkdir(path, 0755);
+	config_path(path, sizeof(path), name);
+	FILE *f = fopen(path, "w");
+	if (f) { fprintf(f, "%s\n", value); fclose(f); }
+}
+
+/* use the chosen time zone, if any; returns the file's change time */
+static time_t load_zone(void) {
+	char path[512], zone[64];
+	struct stat st = {0};
+	config_path(path, sizeof(path), "timezone");
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%63s", zone) == 1) { setenv("TZ", zone, 1); tzset(); }
+		fstat(fileno(f), &st);
+		fclose(f);
+	}
+	return st.st_mtime;
+}
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -30,6 +73,8 @@ static struct wl_surface *surface;
 static struct wl_pointer *pointer;
 static int width, running = 1;
 static double px, py;
+
+static void draw(void);
 
 static void rounded(cairo_t *c, double x, double y, double w, double h, double r) {
 	cairo_new_sub_path(c);
@@ -49,6 +94,62 @@ static void card(cairo_t *c, double w, double h, double r) {
 	rounded(c, 6, 4, w, h, r);
 	cairo_set_source_rgb(c, 1, 0xfd / 255.0, 0xfa / 255.0);
 	cairo_fill(c);
+}
+
+static void label(cairo_t *c, double x, double y, double size, const char *s) {
+	cairo_set_font_size(c, size);
+	cairo_set_source_rgb(c, 0x2b / 255.0, 0x34 / 255.0, 0x38 / 255.0);
+	cairo_move_to(c, x, y);
+	cairo_show_text(c, s);
+}
+
+static void pill(cairo_t *c, double x, double y, double w, int r, int g, int b, const char *s) {
+	rounded(c, x, y, w, 40, 14);
+	cairo_set_source_rgb(c, r / 255.0, g / 255.0, b / 255.0);
+	cairo_fill(c);
+	label(c, x + 18, y + 26, 15, s);
+}
+
+static void draw_welcome(cairo_t *c) {
+	static const char *titles[] = {"Welcome to PeblixOS", "Time zone", "Keyboard", "Getting around"};
+	label(c, 36, 62, 26, titles[page]);
+	if (page == 0) {
+		label(c, 36, 120, 15, "Let's set up a few things. It takes a minute.");
+		label(c, 36, 150, 15, "On the live USB, choices last until you shut down.");
+	} else if (page == 1 || page == 2) {
+		for (int i = 0; i < CHOICES; i++) {
+			int on = i == chosen[page - 1];
+			pill(c, 36, 90 + i * 48, CARD_W - 72, on ? 178 : 242, on ? 230 : 240, on ? 235 : 236,
+				page == 1 ? zones[i] : layouts[i].name);
+		}
+	} else {
+		const char *tips[] = {"Drag a title bar to move a window.", "Drag any edge to resize it.",
+			"Alt (Option) + drag moves from anywhere.", "Alt + Return opens a terminal.",
+			"Ctrl + Alt + Backspace leaves the desktop."};
+		for (int i = 0; i < 5; i++) label(c, 36, 120 + i * 34, 15, tips[i]);
+	}
+	if (page > 0) pill(c, 36, CARD_H - 72, 110, 242, 240, 236, "Back");
+	pill(c, CARD_W - 156, CARD_H - 72, 120, 120, 205, 214, page == 3 ? "Start" : "Next");
+}
+
+static void click_welcome(void) {
+	if ((page == 1 || page == 2) && px >= 36 && px < CARD_W - 36 && py >= 90 && py < 90 + CHOICES * 48) {
+		chosen[page - 1] = (py - 90) / 48;
+	} else if (py >= CARD_H - 72 && py < CARD_H - 32 && px >= CARD_W - 156 && px < CARD_W - 36) {
+		if (page == 1) save("timezone", zones[chosen[0]]);
+		if (page == 2) {
+			save("keyboard", layouts[chosen[1]].xkb);
+			const char *wm = getenv("PEBLIX_WM_PID");
+			if (wm && atoi(wm) > 1) kill(atoi(wm), SIGHUP);
+		}
+		if (page == 3) { save("setup-done", "1"); running = 0; return; }
+		page++;
+	} else if (page > 0 && py >= CARD_H - 72 && py < CARD_H - 32 && px >= 36 && px < 146) {
+		page--;
+	} else {
+		return;
+	}
+	draw();
 }
 
 /* which dock icon is under the pointer, or -1 */
@@ -80,8 +181,10 @@ static void draw(void) {
 	cairo_t *c = cairo_create(image);
 
 	cairo_select_font_face(c, "Pebble Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-	card(c, width - 12, height - 12, dock ? 24 : 14);
-	if (dock) {
+	card(c, width - 12, height - 12, welcome || dock ? 24 : 14);
+	if (welcome) {
+		draw_welcome(c);
+	} else if (dock) {
 		cairo_set_font_size(c, 22);
 		for (int i = 0; i < APPS; i++) {
 			double x = 18 + i * STEP;
@@ -97,6 +200,7 @@ static void draw(void) {
 		cairo_set_font_size(c, 15);
 		text(c, 24, "PeblixOS");
 		char clock[32];
+		load_zone();
 		time_t now = time(NULL);
 		strftime(clock, sizeof(clock), "%a %-d %b  %H:%M", localtime(&now));
 		cairo_text_extents_t ext;
@@ -139,6 +243,7 @@ static void motion(void *d, struct wl_pointer *p, uint32_t time, wl_fixed_t x, w
 	point(x, y);
 }
 static void button(void *d, struct wl_pointer *p, uint32_t serial, uint32_t time, uint32_t b, uint32_t state) {
+	if (welcome && b == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED) click_welcome();
 	int i = dock ? hit() : -1;
 	if (i >= 0 && b == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED && fork() == 0) {
 		signal(SIGCHLD, SIG_DFL);
@@ -162,7 +267,9 @@ static const struct wl_registry_listener registry_listener = {global, global_rem
 
 int main(int argc, char **argv) {
 	dock = argc > 1 && !strcmp(argv[1], "dock");
+	welcome = argc > 1 && !strcmp(argv[1], "welcome");
 	if (dock) { height = DOCK_H; }
+	if (welcome) { height = CARD_H; }
 	signal(SIGCHLD, SIG_IGN);
 	struct wl_display *display = wl_display_connect(NULL);
 	if (!display) return 1;
@@ -175,7 +282,9 @@ int main(int argc, char **argv) {
 	surface = wl_compositor_create_surface(compositor);
 	struct zwlr_layer_surface_v1 *ls = zwlr_layer_shell_v1_get_layer_surface(shell, surface, NULL,
 		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "peblix-panel");
-	if (dock) {
+	if (welcome) { /* no anchors = centred */
+		zwlr_layer_surface_v1_set_size(ls, CARD_W, CARD_H);
+	} else if (dock) {
 		zwlr_layer_surface_v1_set_anchor(ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
 		zwlr_layer_surface_v1_set_size(ls, 36 + APPS * STEP - (STEP - ICON), DOCK_H);
 		zwlr_layer_surface_v1_set_margin(ls, 0, 0, 6, 0);
@@ -185,16 +294,18 @@ int main(int argc, char **argv) {
 		zwlr_layer_surface_v1_set_size(ls, 0, HEIGHT);
 		zwlr_layer_surface_v1_set_margin(ls, 4, 6, 0, 6);
 	}
-	zwlr_layer_surface_v1_set_exclusive_zone(ls, height);
+	zwlr_layer_surface_v1_set_exclusive_zone(ls, welcome ? 0 : height);
 	zwlr_layer_surface_v1_add_listener(ls, &layer_listener, NULL);
 	wl_surface_commit(surface);
 
 	struct pollfd fd = {wl_display_get_fd(display), POLLIN, 0};
-	time_t minute = time(NULL) / 60;
+	time_t minute = time(NULL) / 60, zone = load_zone();
 	while (running) {
 		wl_display_flush(display);
 		if (poll(&fd, 1, 1000) > 0 && wl_display_dispatch(display) < 0) break;
-		if (time(NULL) / 60 != minute) { minute = time(NULL) / 60; draw(); }
+		if (!welcome && (time(NULL) / 60 != minute || load_zone() != zone)) {
+			minute = time(NULL) / 60; zone = load_zone(); draw();
+		}
 	}
 	return 0;
 }
