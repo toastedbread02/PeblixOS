@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Boots the ISO in QEMU, saves screenshots. Passes when the OS reports a successful boot,
-the desktop appears, its terminal window can be dragged, the dock icon opens a second one, and a window edge resizes it.
+the desktop appears, its terminal window can be dragged, the dock icon opens a second one, a window edge resizes it, and Files opens from the dock.
 It first clicks through the setup screen."""
 import json, os, re, socket, subprocess, sys, time
 iso = sys.argv[1]; out = sys.argv[2] if len(sys.argv) > 2 else 'test-output'
@@ -23,7 +23,7 @@ def command(name, **args):
             return
 
 qmp.readline(); command('qmp_capabilities')
-BACKGROUND, TITLEBAR = bytes((250, 247, 242)), bytes((95, 143, 153))
+TITLEBAR = bytes((95, 143, 153))
 BUTTON = bytes((212, 244, 246))
 NEXT = bytes((120, 205, 214))
 n = 0
@@ -40,7 +40,6 @@ def screen():
 def window(shot):
     """Top-left corner of the title bar, or None if there's no desktop with a window."""
     w, h, rgb = shot
-    if rgb[-3:] != BACKGROUND: return None
     for y in range(h):
         row = rgb[y*w*3:(y+1)*w*3]
         for x in range(w):
@@ -107,6 +106,12 @@ try:
                 grown = title_width(shot, now) - wide if now else 0
                 print(f'resize: width grew by {grown}, corner {corner} -> {now}')
                 ok = bool(now) and grown > 80 and abs(now[0]-corner[0]) <= 2 and abs(now[1]-corner[1]) <= 2
+                if ok:  # second dock icon
+                    spot = (spot[0] + 68, spot[1])
+                    mouse(screen(), *spot); mouse(screen(), *spot, True); mouse(screen(), *spot, False); time.sleep(20)
+                    files = window(screen())
+                    print(f'Files window: {now} -> {files}')
+                    ok = bool(files) and files != now
             if not ok: break
 finally:
     q.kill()

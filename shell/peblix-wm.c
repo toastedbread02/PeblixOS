@@ -37,7 +37,7 @@ enum tinywl_cursor_mode {
 };
 
 struct tinywl_server {
-	struct wlr_scene_tree *windows, *panels; /* panels stay above windows */
+	struct wlr_scene_tree *background, *windows, *panels; /* panels stay above windows */
 	struct wl_listener new_layer_surface;
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
@@ -784,7 +784,19 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 	wl_list_insert(&toplevel->server->toplevels, &toplevel->link);
 
 	int step = 32 * (wl_list_length(&toplevel->server->toplevels) % 8);
-	wlr_scene_node_set_position(&toplevel->scene_tree->node, 120 + step, 90 + step);
+	int x = 120 + step, y = 90 + step;
+	struct wlr_xdg_toplevel *parent = toplevel->xdg_toplevel->parent;
+	struct tinywl_toplevel *other;
+	wl_list_for_each(other, &toplevel->server->toplevels, link) {
+		if (parent && other->xdg_toplevel == parent) {
+			struct wlr_box mine, theirs;
+			wlr_xdg_surface_get_geometry(toplevel->xdg_toplevel->base, &mine);
+			wlr_xdg_surface_get_geometry(parent->base, &theirs);
+			x = other->scene_tree->node.x + (theirs.width - mine.width) / 2;
+			y = other->scene_tree->node.y + (theirs.height - mine.height) / 2;
+		}
+	}
+	wlr_scene_node_set_position(&toplevel->scene_tree->node, x, y);
 	focus_toplevel(toplevel, toplevel->xdg_toplevel->base->surface);
 }
 
@@ -928,7 +940,8 @@ static void server_new_layer_surface(struct wl_listener *listener, void *data) {
 	}
 	struct peblix_layer *layer = calloc(1, sizeof(*layer));
 	layer->server = server;
-	layer->scene = wlr_scene_layer_surface_v1_create(server->panels, ls);
+	layer->scene = wlr_scene_layer_surface_v1_create(
+		ls->pending.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND ? server->background : server->panels, ls);
 	layer->commit.notify = layer_commit;
 	wl_signal_add(&ls->surface->events.commit, &layer->commit);
 	layer->destroy.notify = layer_destroy;
@@ -1117,6 +1130,7 @@ int main(int argc, char *argv[]) {
 	setenv("PEBLIX_WM_PID", pid, true);
 	wl_event_loop_add_signal(wl_display_get_event_loop(server.wl_display), SIGHUP, reload_layout, &server);
 
+	server.background = wlr_scene_tree_create(&server.scene->tree);
 	server.windows = wlr_scene_tree_create(&server.scene->tree);
 	server.panels = wlr_scene_tree_create(&server.scene->tree);
 	struct wlr_layer_shell_v1 *layer_shell = wlr_layer_shell_v1_create(server.wl_display, 4);

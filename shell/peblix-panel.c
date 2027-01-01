@@ -21,9 +21,9 @@
 #define STEP 68 /* icon + gap */
 
 /* dock entries; only things that really exist go here */
-static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}};
+static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}, {"peblix-files", NULL}}; /* NULL glyph = folder drawing */
 #define APPS ((int)(sizeof(apps) / sizeof(apps[0])))
-static int dock, welcome, height = HEIGHT, hover = -1;
+static int wallpaper, dock, welcome, height = HEIGHT, hover = -1;
 
 /* first-run setup screen */
 #define CARD_W 520
@@ -170,6 +170,21 @@ static void text(cairo_t *c, double x, const char *s) {
 static void release(void *data, struct wl_buffer *buffer) { wl_buffer_destroy(buffer); }
 static const struct wl_buffer_listener buffer_listener = {release};
 
+/* fit: the whole picture, same proportions. Leftover strips continue its edge colours. */
+static void draw_wallpaper(cairo_t *c) {
+	cairo_surface_t *image = cairo_image_surface_create_from_png("/usr/share/peblix/wallpaper.png");
+	double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
+	if (w > 0 && h > 0) {
+		double scale = width / w < height / h ? width / w : height / h;
+		cairo_translate(c, (width - w * scale) / 2, (height - h * scale) / 2);
+		cairo_scale(c, scale, scale);
+		cairo_set_source_surface(c, image, 0, 0);
+		cairo_pattern_set_extend(cairo_get_source(c), CAIRO_EXTEND_PAD);
+		cairo_paint(c);
+	}
+	cairo_surface_destroy(image);
+}
+
 static void draw(void) {
 	if (width <= 0) return;
 	int stride = width * 4, size = stride * height;
@@ -181,8 +196,10 @@ static void draw(void) {
 	cairo_t *c = cairo_create(image);
 
 	cairo_select_font_face(c, "Pebble Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
-	card(c, width - 12, height - 12, welcome || dock ? 24 : 14);
-	if (welcome) {
+	if (!wallpaper) card(c, width - 12, height - 12, welcome || dock ? 24 : 14);
+	if (wallpaper) {
+		draw_wallpaper(c);
+	} else if (welcome) {
 		draw_welcome(c);
 	} else if (dock) {
 		cairo_set_font_size(c, 22);
@@ -193,8 +210,15 @@ static void draw(void) {
 			else cairo_set_source_rgb(c, 212 / 255.0, 244 / 255.0, 246 / 255.0);
 			cairo_fill(c);
 			cairo_set_source_rgb(c, 0x2b / 255.0, 0x34 / 255.0, 0x38 / 255.0);
-			cairo_move_to(c, x + 14, 50);
-			cairo_show_text(c, apps[i].glyph);
+			if (apps[i].glyph) {
+				cairo_move_to(c, x + 14, 50);
+				cairo_show_text(c, apps[i].glyph);
+			} else {
+				rounded(c, x + 12, 26, 16, 10, 3); /* folder tab */
+				cairo_fill(c);
+				rounded(c, x + 12, 31, 32, 24, 4);
+				cairo_fill(c);
+			}
 		}
 	} else {
 		cairo_set_font_size(c, 15);
@@ -223,6 +247,7 @@ static void draw(void) {
 
 static void configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h) {
 	width = w;
+	if (wallpaper) height = h;
 	zwlr_layer_surface_v1_ack_configure(ls, serial);
 	draw();
 }
@@ -268,6 +293,7 @@ static const struct wl_registry_listener registry_listener = {global, global_rem
 int main(int argc, char **argv) {
 	dock = argc > 1 && !strcmp(argv[1], "dock");
 	welcome = argc > 1 && !strcmp(argv[1], "welcome");
+	wallpaper = argc > 1 && !strcmp(argv[1], "wallpaper");
 	if (dock) { height = DOCK_H; }
 	if (welcome) { height = CARD_H; }
 	signal(SIGCHLD, SIG_IGN);
@@ -281,8 +307,11 @@ int main(int argc, char **argv) {
 	wl_pointer_add_listener(pointer, &pointer_listener, NULL);
 	surface = wl_compositor_create_surface(compositor);
 	struct zwlr_layer_surface_v1 *ls = zwlr_layer_shell_v1_get_layer_surface(shell, surface, NULL,
-		ZWLR_LAYER_SHELL_V1_LAYER_TOP, "peblix-panel");
-	if (welcome) { /* no anchors = centred */
+		wallpaper ? ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND : ZWLR_LAYER_SHELL_V1_LAYER_TOP, "peblix-panel");
+	if (wallpaper) {
+		zwlr_layer_surface_v1_set_anchor(ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+			ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+	} else if (welcome) { /* no anchors = centred */
 		zwlr_layer_surface_v1_set_size(ls, CARD_W, CARD_H);
 	} else if (dock) {
 		zwlr_layer_surface_v1_set_anchor(ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
@@ -294,7 +323,7 @@ int main(int argc, char **argv) {
 		zwlr_layer_surface_v1_set_size(ls, 0, HEIGHT);
 		zwlr_layer_surface_v1_set_margin(ls, 4, 6, 0, 6);
 	}
-	zwlr_layer_surface_v1_set_exclusive_zone(ls, welcome ? 0 : height);
+	zwlr_layer_surface_v1_set_exclusive_zone(ls, wallpaper ? -1 : welcome ? 0 : height);
 	zwlr_layer_surface_v1_add_listener(ls, &layer_listener, NULL);
 	wl_surface_commit(surface);
 
@@ -303,7 +332,7 @@ int main(int argc, char **argv) {
 	while (running) {
 		wl_display_flush(display);
 		if (poll(&fd, 1, 1000) > 0 && wl_display_dispatch(display) < 0) break;
-		if (!welcome && (time(NULL) / 60 != minute || load_zone() != zone)) {
+		if (!welcome && !wallpaper && (time(NULL) / 60 != minute || load_zone() != zone)) {
 			minute = time(NULL) / 60; zone = load_zone(); draw();
 		}
 	}

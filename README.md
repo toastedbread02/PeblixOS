@@ -22,3 +22,5 @@ the desktop appears and the window can be dragged.
 The dock is the same program run as `peblix-panel dock`; add apps to its `apps[]` list. The cursor theme is drawn by `tools/make_cursors.py`.
 
 First run shows a setup screen (`peblix-panel welcome`): time zone and keyboard, saved in `~/.config/peblix/`.
+
+`shell/peblix-files.c` is the file manager (GTK 3). Keys: Ctrl+N new folder, F2 rename, Delete trash, Backspace up.

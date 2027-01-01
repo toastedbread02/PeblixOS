@@ -28,7 +28,7 @@ export DEBIAN_FRONTEND=noninteractive
 cp -a "$ROOT" "$BUILD"
 mounts "$BUILD"
 chroot "$BUILD" apt-get update
-chroot "$BUILD" apt-get install -y --no-install-recommends gcc libc6-dev pkgconf libwlroots-0.18-dev libwayland-dev libwayland-bin libcairo2-dev wayland-protocols libxkbcommon-dev
+chroot "$BUILD" apt-get install -y --no-install-recommends gcc libc6-dev pkgconf libwlroots-0.18-dev libwayland-dev libwayland-bin libcairo2-dev libgtk-3-dev wayland-protocols libxkbcommon-dev
 cp shell/*.c shell/*.xml "$BUILD/tmp/"
 chroot "$BUILD" bash -ec 'cd /tmp
     wayland-scanner server-header /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell-protocol.h
@@ -38,7 +38,8 @@ chroot "$BUILD" bash -ec 'cd /tmp
     wayland-scanner client-header $xml layer-shell.h
     wayland-scanner private-code $xml layer-shell.c
     wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell.c
-    cc -O2 -Wall -I. peblix-panel.c layer-shell.c xdg-shell.c -o peblix-panel $(pkg-config --cflags --libs wayland-client cairo)'
+    cc -O2 -Wall -I. peblix-panel.c layer-shell.c xdg-shell.c -o peblix-panel $(pkg-config --cflags --libs wayland-client cairo)
+    cc -O2 -Wall -Wno-deprecated-declarations peblix-files.c -o peblix-files $(pkg-config --cflags --libs gtk+-3.0)'
 
 mounts "$ROOT"
 
@@ -53,7 +54,7 @@ cp -r boot/plymouth/peblix "$ROOT/usr/share/plymouth/themes/"
 
 chroot "$ROOT" apt-get update
 chroot "$ROOT" apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $(cat config/packages.list) "$KERNEL"
-install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$ROOT/usr/bin/"
+install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$BUILD/tmp/peblix-files" "$ROOT/usr/bin/"
 ln -sf "/usr/share/zoneinfo/${TIMEZONE:-Europe/Zurich}" "$ROOT/etc/localtime" # until Settings can change it
 echo '[ -r ~/.config/peblix/timezone ] && export TZ=$(cat ~/.config/peblix/timezone)' >> "$ROOT/etc/bash.bashrc"
 chroot "$ROOT" useradd -m -G sudo -s /bin/bash peblix
