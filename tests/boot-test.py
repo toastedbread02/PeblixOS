@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Boots the ISO in QEMU, saves screenshots. Passes when the OS reports a successful boot,
-the desktop appears, its terminal window can be dragged, the dock icon opens a second one, a window edge resizes it, and Files opens from the dock.
+the desktop appears, its terminal window can be dragged, the dock icon opens a second one, a window edge resizes it, and Files and Settings open from the dock.
 It first clicks through the setup screen."""
 import json, os, re, socket, subprocess, sys, time
 iso = sys.argv[1]; out = sys.argv[2] if len(sys.argv) > 2 else 'test-output'
@@ -48,8 +48,8 @@ def window(shot):
 def next_button(shot):
     """A point inside the setup screen's Next/Start button, or None."""
     w, _, rgb = shot
-    at = rgb.find(NEXT * 60)
-    if at >= 0: return at // 3 % w + 5, at // 3 // w + 5
+    at = rgb.rfind(NEXT * 60)  # lowest match: selected list entries share the accent colour
+    if at >= 0: return at // 3 % w + 5, at // 3 // w - 5
 
 def title_width(shot, corner):
     w, _, rgb = shot
@@ -112,6 +112,12 @@ try:
                     files = window(screen())
                     print(f'Files window: {now} -> {files}')
                     ok = bool(files) and files != now
+                if ok:  # third dock icon
+                    spot = (spot[0] + 68, spot[1])
+                    mouse(screen(), *spot); mouse(screen(), *spot, True); mouse(screen(), *spot, False); time.sleep(20)
+                    settings = window(screen())
+                    print(f'Settings window: {files} -> {settings}')
+                    ok = bool(settings) and settings != files
             if not ok: break
 finally:
     q.kill()

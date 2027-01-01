@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "layer-shell.h"
+#include "choices.h"
 
 #define HEIGHT 52 /* panel: 40 px bar + room for its shadow */
 #define DOCK_H 90
@@ -21,7 +22,7 @@
 #define STEP 68 /* icon + gap */
 
 /* dock entries; only things that really exist go here */
-static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}, {"peblix-files", NULL}}; /* NULL glyph = folder drawing */
+static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}, {"peblix-files", NULL}, {"peblix-settings", ""}}; /* NULL = folder, "" = gear */
 #define APPS ((int)(sizeof(apps) / sizeof(apps[0])))
 static int wallpaper, dock, welcome, height = HEIGHT, hover = -1;
 
@@ -29,40 +30,12 @@ static int wallpaper, dock, welcome, height = HEIGHT, hover = -1;
 #define CARD_W 520
 #define CARD_H 500
 static int page, chosen[2] = {0, 0}; /* time zone, keyboard */
-static const char *zones[] = {"Europe/Zurich", "Europe/London", "America/New_York",
-	"America/Los_Angeles", "Asia/Tokyo", "UTC"};
-static const struct { const char *name, *xkb; } layouts[] = {{"US English", "us"},
-	{"Swiss German", "ch"}, {"Swiss German (Mac)", "ch de_mac"}, {"Swiss French", "ch fr"},
-	{"German", "de"}, {"British English", "gb"}};
-#define CHOICES 6
-
-static void config_path(char *out, size_t n, const char *name) {
-	snprintf(out, n, "%s/.config/peblix/%s", getenv("HOME"), name);
-}
-
-static void save(const char *name, const char *value) {
-	char path[512];
-	snprintf(path, sizeof(path), "%s/.config", getenv("HOME"));
-	mkdir(path, 0755);
-	strcat(path, "/peblix");
-	mkdir(path, 0755);
-	config_path(path, sizeof(path), name);
-	FILE *f = fopen(path, "w");
-	if (f) { fprintf(f, "%s\n", value); fclose(f); }
-}
-
-/* use the chosen time zone, if any; returns the file's change time */
-static time_t load_zone(void) {
-	char path[512], zone[64];
-	struct stat st = {0};
-	config_path(path, sizeof(path), "timezone");
-	FILE *f = fopen(path, "r");
-	if (f) {
-		if (fscanf(f, "%63s", zone) == 1) { setenv("TZ", zone, 1); tzset(); }
-		fstat(fileno(f), &st);
-		fclose(f);
-	}
-	return st.st_mtime;
+/* use the chosen time zone, if any; returns when it changed */
+static long load_zone(void) {
+	char zone[64];
+	long changed = load("timezone", zone, sizeof(zone));
+	if (changed) { setenv("TZ", zone, 1); tzset(); }
+	return changed;
 }
 
 static struct wl_compositor *compositor;
@@ -75,6 +48,19 @@ static int width, running = 1;
 static double px, py;
 
 static void draw(void);
+
+/* changes whenever a setting this program shows changes */
+static long stamp(void) {
+	static const char *names[] = {"theme", "accent", "wallpaper", "timezone", "clock"};
+	char value[256];
+	long sum = 0;
+	for (int i = 0; i < 5; i++) sum = sum * 31 + load(names[i], value, sizeof(value));
+	return sum;
+}
+
+static void colour(cairo_t *c, unsigned rgb) {
+	cairo_set_source_rgb(c, (rgb >> 16) / 255.0, (rgb >> 8 & 255) / 255.0, (rgb & 255) / 255.0);
+}
 
 static void rounded(cairo_t *c, double x, double y, double w, double h, double r) {
 	cairo_new_sub_path(c);
@@ -92,20 +78,20 @@ static void card(cairo_t *c, double w, double h, double r) {
 		cairo_fill(c);
 	}
 	rounded(c, 6, 4, w, h, r);
-	cairo_set_source_rgb(c, 1, 0xfd / 255.0, 0xfa / 255.0);
+	colour(c, theme().card);
 	cairo_fill(c);
 }
 
 static void label(cairo_t *c, double x, double y, double size, const char *s) {
 	cairo_set_font_size(c, size);
-	cairo_set_source_rgb(c, 0x2b / 255.0, 0x34 / 255.0, 0x38 / 255.0);
+	colour(c, theme().fg);
 	cairo_move_to(c, x, y);
 	cairo_show_text(c, s);
 }
 
-static void pill(cairo_t *c, double x, double y, double w, int r, int g, int b, const char *s) {
+static void pill(cairo_t *c, double x, double y, double w, unsigned fill, const char *s) {
 	rounded(c, x, y, w, 40, 14);
-	cairo_set_source_rgb(c, r / 255.0, g / 255.0, b / 255.0);
+	colour(c, fill);
 	cairo_fill(c);
 	label(c, x + 18, y + 26, 15, s);
 }
@@ -119,7 +105,7 @@ static void draw_welcome(cairo_t *c) {
 	} else if (page == 1 || page == 2) {
 		for (int i = 0; i < CHOICES; i++) {
 			int on = i == chosen[page - 1];
-			pill(c, 36, 90 + i * 48, CARD_W - 72, on ? 178 : 242, on ? 230 : 240, on ? 235 : 236,
+			pill(c, 36, 90 + i * 48, CARD_W - 72, on ? theme().accent : theme().muted,
 				page == 1 ? zones[i] : layouts[i].name);
 		}
 	} else {
@@ -128,8 +114,8 @@ static void draw_welcome(cairo_t *c) {
 			"Ctrl + Alt + Backspace leaves the desktop."};
 		for (int i = 0; i < 5; i++) label(c, 36, 120 + i * 34, 15, tips[i]);
 	}
-	if (page > 0) pill(c, 36, CARD_H - 72, 110, 242, 240, 236, "Back");
-	pill(c, CARD_W - 156, CARD_H - 72, 120, 120, 205, 214, page == 3 ? "Start" : "Next");
+	if (page > 0) pill(c, 36, CARD_H - 72, 110, theme().muted, "Back");
+	pill(c, CARD_W - 156, CARD_H - 72, 120, theme().accent, page == 3 ? "Start" : "Next");
 }
 
 static void click_welcome(void) {
@@ -137,11 +123,7 @@ static void click_welcome(void) {
 		chosen[page - 1] = (py - 90) / 48;
 	} else if (py >= CARD_H - 72 && py < CARD_H - 32 && px >= CARD_W - 156 && px < CARD_W - 36) {
 		if (page == 1) save("timezone", zones[chosen[0]]);
-		if (page == 2) {
-			save("keyboard", layouts[chosen[1]].xkb);
-			const char *wm = getenv("PEBLIX_WM_PID");
-			if (wm && atoi(wm) > 1) kill(atoi(wm), SIGHUP);
-		}
+		if (page == 2) save("keyboard", layouts[chosen[1]].xkb);
 		if (page == 3) { save("setup-done", "1"); running = 0; return; }
 		page++;
 	} else if (page > 0 && py >= CARD_H - 72 && py < CARD_H - 32 && px >= 36 && px < 146) {
@@ -162,7 +144,7 @@ static int hit(void) {
 }
 
 static void text(cairo_t *c, double x, const char *s) {
-	cairo_set_source_rgb(c, 0x2b / 255.0, 0x34 / 255.0, 0x38 / 255.0);
+	colour(c, theme().fg);
 	cairo_move_to(c, x, 29);
 	cairo_show_text(c, s);
 }
@@ -172,11 +154,14 @@ static const struct wl_buffer_listener buffer_listener = {release};
 
 /* fit: the whole picture, same proportions. Leftover strips continue its edge colours. */
 static void draw_wallpaper(cairo_t *c) {
-	cairo_surface_t *image = cairo_image_surface_create_from_png("/usr/share/peblix/wallpaper.png");
+	cairo_surface_t *image = NULL;
+	char chosen_path[256];
+	load("wallpaper", chosen_path, sizeof(chosen_path));
+	image = cairo_image_surface_create_from_png(chosen_path[0] ? chosen_path : wallpapers[0].path);
 	double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
 	if (w > 0 && h > 0) {
 		double scale = width / w < height / h ? width / w : height / h;
-		cairo_translate(c, (width - w * scale) / 2, (height - h * scale) / 2);
+		cairo_translate(c, (width - w * scale) / 2, height - h * scale);
 		cairo_scale(c, scale, scale);
 		cairo_set_source_surface(c, image, 0, 0);
 		cairo_pattern_set_extend(cairo_get_source(c), CAIRO_EXTEND_PAD);
@@ -206,11 +191,23 @@ static void draw(void) {
 		for (int i = 0; i < APPS; i++) {
 			double x = 18 + i * STEP;
 			rounded(c, x, 14, ICON, ICON, 16);
-			if (i == hover) cairo_set_source_rgb(c, 178 / 255.0, 230 / 255.0, 235 / 255.0);
-			else cairo_set_source_rgb(c, 212 / 255.0, 244 / 255.0, 246 / 255.0);
+			colour(c, i == hover ? theme().accent : theme().soft);
 			cairo_fill(c);
-			cairo_set_source_rgb(c, 0x2b / 255.0, 0x34 / 255.0, 0x38 / 255.0);
-			if (apps[i].glyph) {
+			colour(c, 0x2b3438);
+			if (apps[i].glyph && !apps[i].glyph[0]) { /* gear */
+				for (int t = 0; t < 8; t++) {
+					cairo_save(c);
+					cairo_translate(c, x + 28, 42);
+					cairo_rotate(c, t * 0.7854);
+					cairo_rectangle(c, -4, -18, 8, 9);
+					cairo_restore(c);
+				}
+				cairo_fill(c);
+				cairo_arc(c, x + 28, 42, 12, 0, 6.2832);
+				cairo_new_sub_path(c);
+				cairo_arc_negative(c, x + 28, 42, 5, 6.2832, 0);
+				cairo_fill(c);
+			} else if (apps[i].glyph) {
 				cairo_move_to(c, x + 14, 50);
 				cairo_show_text(c, apps[i].glyph);
 			} else {
@@ -226,7 +223,10 @@ static void draw(void) {
 		char clock[32];
 		load_zone();
 		time_t now = time(NULL);
-		strftime(clock, sizeof(clock), "%a %-d %b  %H:%M", localtime(&now));
+		char format[32], hours[8];
+		load("clock", hours, sizeof(hours));
+		snprintf(format, sizeof(format), "%%a %%-d %%b  %s", !strcmp(hours, "12") ? "%-I:%M %p" : "%H:%M");
+		strftime(clock, sizeof(clock), format, localtime(&now));
 		cairo_text_extents_t ext;
 		cairo_text_extents(c, clock, &ext);
 		text(c, width - 24 - ext.x_advance, clock);
@@ -328,12 +328,13 @@ int main(int argc, char **argv) {
 	wl_surface_commit(surface);
 
 	struct pollfd fd = {wl_display_get_fd(display), POLLIN, 0};
-	time_t minute = time(NULL) / 60, zone = load_zone();
+	time_t minute = time(NULL) / 60;
+	long seen = stamp();
 	while (running) {
 		wl_display_flush(display);
 		if (poll(&fd, 1, 1000) > 0 && wl_display_dispatch(display) < 0) break;
-		if (!welcome && !wallpaper && (time(NULL) / 60 != minute || load_zone() != zone)) {
-			minute = time(NULL) / 60; zone = load_zone(); draw();
+		if (stamp() != seen || (!welcome && !wallpaper && !dock && time(NULL) / 60 != minute)) {
+			seen = stamp(); minute = time(NULL) / 60; draw();
 		}
 	}
 	return 0;

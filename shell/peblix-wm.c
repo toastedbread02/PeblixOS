@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <linux/input-event-codes.h>
 #include <signal.h>
+#include <sys/stat.h>
 #include <getopt.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -37,7 +38,9 @@ enum tinywl_cursor_mode {
 };
 
 struct tinywl_server {
-	struct wlr_scene_tree *background, *windows, *panels; /* panels stay above windows */
+	struct wlr_scene_tree *background, *windows, *panels;
+	struct wl_list layers; /* panel, dock, wallpaper: re-placed when the screen changes */
+	int natural_scroll, left_handed; /* panels stay above windows */
 	struct wl_listener new_layer_surface;
 	struct wl_display *wl_display;
 	struct wlr_backend *backend;
@@ -124,6 +127,7 @@ static void spawn(const char *cmd) {
 }
 
 struct peblix_layer {
+	struct wl_list link;
 	struct tinywl_server *server;
 	struct wlr_scene_layer_surface_v1 *scene;
 	struct wl_listener commit, destroy;
@@ -141,8 +145,20 @@ static void layer_commit(struct wl_listener *listener, void *data) {
 	wlr_scene_layer_surface_v1_configure(layer->scene, &full, &usable);
 }
 
+static void arrange(struct tinywl_server *server) {
+	struct peblix_layer *layer;
+	wl_list_for_each(layer, &server->layers, link) {
+		if (!layer->scene->layer_surface->initialized) continue;
+		struct wlr_box full = {0};
+		wlr_output_effective_resolution(layer->scene->layer_surface->output, &full.width, &full.height);
+		struct wlr_box usable = full;
+		wlr_scene_layer_surface_v1_configure(layer->scene, &full, &usable);
+	}
+}
+
 static void layer_destroy(struct wl_listener *listener, void *data) {
 	struct peblix_layer *layer = wl_container_of(listener, layer, destroy);
+	wl_list_remove(&layer->link);
 	wl_list_remove(&layer->commit.link);
 	wl_list_remove(&layer->destroy.link);
 	free(layer);
@@ -314,12 +330,81 @@ static void apply_layout(struct wlr_keyboard *wlr_keyboard) {
 	xkb_context_unref(context);
 }
 
+/* first line of ~/.config/peblix/<name>, empty if unset */
+static void setting(const char *name, char *out, int n) {
+	char path[512];
+	const char *home = getenv("HOME");
+	out[0] = 0;
+	snprintf(path, sizeof(path), "%s/.config/peblix/%s", home ? home : "", name);
+	FILE *f = fopen(path, "r");
+	if (f) {
+		if (fgets(out, n, f)) out[strcspn(out, "\n")] = 0;
+		fclose(f);
+	}
+}
+
+static void apply_repeat(struct wlr_keyboard *keyboard) {
+	char value[32];
+	int rate = 25, delay = 600;
+	setting("repeat", value, sizeof(value));
+	sscanf(value, "%d %d", &rate, &delay);
+	wlr_keyboard_set_repeat_info(keyboard, rate, delay);
+}
+
+static void apply_mouse(struct tinywl_server *server) {
+	char value[32];
+	setting("natural-scroll", value, sizeof(value));
+	server->natural_scroll = !strcmp(value, "1");
+	setting("left-handed", value, sizeof(value));
+	server->left_handed = !strcmp(value, "1");
+}
+
+/* "WxH" from Settings, else the screen's preferred mode */
+static void apply_mode(struct wlr_output *output) {
+	char value[32];
+	int w = 0, h = 0;
+	setting("mode", value, sizeof(value));
+	sscanf(value, "%dx%d", &w, &h);
+	struct wlr_output_mode *mode, *pick = wlr_output_preferred_mode(output);
+	wl_list_for_each(mode, &output->modes, link) {
+		if (mode->width == w && mode->height == h) { pick = mode; break; }
+	}
+	if (!pick || pick == output->current_mode) return;
+	struct wlr_output_state state;
+	wlr_output_state_init(&state);
+	wlr_output_state_set_mode(&state, pick);
+	wlr_output_commit_state(output, &state);
+	wlr_output_state_finish(&state);
+}
+
+/* tell Settings which resolutions this screen has */
+static void list_modes(struct wlr_output *output) {
+	char path[512];
+	const char *home = getenv("HOME");
+	if (!home) return;
+	snprintf(path, sizeof(path), "%s/.config", home);
+	mkdir(path, 0755);
+	snprintf(path, sizeof(path), "%s/.config/peblix", home);
+	mkdir(path, 0755);
+	strcat(path, "/modes");
+	FILE *f = fopen(path, "w");
+	if (!f) return;
+	struct wlr_output_mode *mode;
+	wl_list_for_each(mode, &output->modes, link) fprintf(f, "%dx%d\n", mode->width, mode->height);
+	fclose(f);
+}
+
 static int reload_layout(int signal_number, void *data) {
 	struct tinywl_server *server = data;
 	struct tinywl_keyboard *keyboard;
 	wl_list_for_each(keyboard, &server->keyboards, link) {
 		apply_layout(keyboard->wlr_keyboard);
+		apply_repeat(keyboard->wlr_keyboard);
 	}
+	apply_mouse(server);
+	struct tinywl_output *output;
+	wl_list_for_each(output, &server->outputs, link) apply_mode(output->wlr_output);
+	arrange(server);
 	return 0;
 }
 
@@ -332,7 +417,7 @@ static void server_new_keyboard(struct tinywl_server *server,
 	keyboard->wlr_keyboard = wlr_keyboard;
 
 	apply_layout(wlr_keyboard);
-	wlr_keyboard_set_repeat_info(wlr_keyboard, 25, 600);
+	apply_repeat(wlr_keyboard);
 
 	/* Here we set up listeners for keyboard events. */
 	keyboard->modifiers.notify = keyboard_handle_modifiers;
@@ -614,6 +699,9 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
 	struct tinywl_server *server =
 		wl_container_of(listener, server, cursor_button);
 	struct wlr_pointer_button_event *event = data;
+	if (server->left_handed && (event->button == BTN_LEFT || event->button == BTN_RIGHT)) {
+		event->button = event->button == BTN_LEFT ? BTN_RIGHT : BTN_LEFT;
+	}
 	struct wlr_keyboard *kb = wlr_seat_get_keyboard(server->seat);
 	if (kb && (wlr_keyboard_get_modifiers(kb) & WLR_MODIFIER_ALT) &&
 			event->button == BTN_LEFT && event->state == WL_POINTER_BUTTON_STATE_PRESSED) {
@@ -661,9 +749,10 @@ static void server_cursor_axis(struct wl_listener *listener, void *data) {
 		wl_container_of(listener, server, cursor_axis);
 	struct wlr_pointer_axis_event *event = data;
 	/* Notify the client with pointer focus of the axis event. */
+	int flip = server->natural_scroll ? -1 : 1;
 	wlr_seat_pointer_notify_axis(server->seat,
-			event->time_msec, event->orientation, event->delta,
-			event->delta_discrete, event->source, event->relative_direction);
+			event->time_msec, event->orientation, flip * event->delta,
+			flip * event->delta_discrete, event->source, event->relative_direction);
 }
 
 static void server_cursor_frame(struct wl_listener *listener, void *data) {
@@ -694,6 +783,8 @@ static void output_frame(struct wl_listener *listener, void *data) {
 	wlr_scene_output_send_frame_done(scene_output, &now);
 }
 
+static void arrange(struct tinywl_server *server);
+
 static void output_request_state(struct wl_listener *listener, void *data) {
 	/* This function is called when the backend requests a new state for
 	 * the output. For example, Wayland and X11 backends request a new mode
@@ -701,6 +792,7 @@ static void output_request_state(struct wl_listener *listener, void *data) {
 	struct tinywl_output *output = wl_container_of(listener, output, request_state);
 	const struct wlr_output_event_request_state *event = data;
 	wlr_output_commit_state(output->wlr_output, event->state);
+	arrange(output->server);
 }
 
 static void output_destroy(struct wl_listener *listener, void *data) {
@@ -761,6 +853,8 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	wl_signal_add(&wlr_output->events.destroy, &output->destroy);
 
 	wl_list_insert(&server->outputs, &output->link);
+	list_modes(wlr_output);
+	apply_mode(wlr_output);
 
 	/* Adds this to the output layout. The add_auto function arranges outputs
 	 * from left-to-right in the order they appear. A more sophisticated
@@ -940,6 +1034,7 @@ static void server_new_layer_surface(struct wl_listener *listener, void *data) {
 	}
 	struct peblix_layer *layer = calloc(1, sizeof(*layer));
 	layer->server = server;
+	wl_list_insert(&server->layers, &layer->link);
 	layer->scene = wlr_scene_layer_surface_v1_create(
 		ls->pending.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND ? server->background : server->panels, ls);
 	layer->commit.notify = layer_commit;
@@ -1131,6 +1226,8 @@ int main(int argc, char *argv[]) {
 	wl_event_loop_add_signal(wl_display_get_event_loop(server.wl_display), SIGHUP, reload_layout, &server);
 
 	server.background = wlr_scene_tree_create(&server.scene->tree);
+	wl_list_init(&server.layers);
+	apply_mouse(&server);
 	server.windows = wlr_scene_tree_create(&server.scene->tree);
 	server.panels = wlr_scene_tree_create(&server.scene->tree);
 	struct wlr_layer_shell_v1 *layer_shell = wlr_layer_shell_v1_create(server.wl_display, 4);

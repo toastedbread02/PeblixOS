@@ -1,6 +1,7 @@
 /* peblix-files: the file manager. Browse, open, new folder, rename, trash. */
 #include <gtk/gtk.h>
-#include <glib/gstdio.h>
+#define _GNU_SOURCE
+#include "ui.h"
 
 enum { COL_NAME, COL_ICON, COL_DIR, N_COLS };
 
@@ -9,15 +10,6 @@ static GtkListStore *store;
 static GFile *folder;
 static GFileMonitor *monitor;
 static GList *history;
-
-static const char *css =
-	"headerbar { background: #5f8f99; color: #fffdfa; border: none; box-shadow: none; min-height: 34px; padding: 0 6px; }"
-	"headerbar button { color: #fffdfa; background: none; border: none; box-shadow: none; min-height: 24px; min-width: 24px; }"
-	"window, iconview { background: #fffdfa; color: #2b3438; }"
-	"#bar { padding: 8px; }"
-	"#bar button { background: #f2f0ec; border: none; box-shadow: none; border-radius: 10px; padding: 4px 12px; }"
-	"#bar button:hover { background: #d4f4f6; }"
-	"iconview:selected { background: #b2e6eb; border-radius: 10px; color: #2b3438; }";
 
 static void error(const char *message) {
 	GtkWidget *d = gtk_message_dialog_new(GTK_WINDOW(window), GTK_DIALOG_MODAL,
@@ -264,10 +256,7 @@ static int by_kind_then_name(GtkTreeModel *m, GtkTreeIter *a, GtkTreeIter *b, gp
 
 int main(int argc, char **argv) {
 	gtk_init(&argc, &argv);
-	GtkCssProvider *provider = gtk_css_provider_new();
-	gtk_css_provider_load_from_data(provider, css, -1, NULL);
-	gtk_style_context_add_provider_for_screen(gdk_screen_get_default(),
-		GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+	ui_init();
 
 	window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
 	gtk_window_set_default_size(GTK_WINDOW(window), 640, 420);
