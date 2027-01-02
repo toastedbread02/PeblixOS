@@ -98,12 +98,18 @@ static void themed(GtkToggleButton *b, gpointer data) {
 }
 
 static void pick_picture(GtkButton *b, gpointer data) {
-	GtkFileChooserNative *chooser = gtk_file_chooser_native_new("Choose a picture", GTK_WINDOW(window),
-		GTK_FILE_CHOOSER_ACTION_OPEN, "Use", "Cancel");
+	/* not GtkFileChooserDialog: it picks its own size, bigger than the screen */
+	GtkWidget *dialog = gtk_dialog_new_with_buttons("Choose a picture", GTK_WINDOW(window), GTK_DIALOG_MODAL,
+		"Cancel", GTK_RESPONSE_CANCEL, "Use", GTK_RESPONSE_ACCEPT, NULL);
+	GtkWidget *chooser = gtk_file_chooser_widget_new(GTK_FILE_CHOOSER_ACTION_OPEN);
+	gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(chooser), g_get_home_dir());
+	gtk_box_pack_start(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), chooser, TRUE, TRUE, 0);
+	gtk_window_set_default_size(GTK_WINDOW(dialog), 640, 440);
+	gtk_widget_show_all(dialog);
 	GtkFileFilter *filter = gtk_file_filter_new();
 	gtk_file_filter_add_pixbuf_formats(filter);
 	gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(chooser), filter);
-	if (gtk_native_dialog_run(GTK_NATIVE_DIALOG(chooser)) == GTK_RESPONSE_ACCEPT) {
+	if (gtk_dialog_run(GTK_DIALOG(dialog)) == GTK_RESPONSE_ACCEPT) {
 		char *source = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(chooser));
 		GError *err = NULL;
 		GdkPixbuf *picture = gdk_pixbuf_new_from_file(source, &err);
@@ -116,7 +122,7 @@ static void pick_picture(GtkButton *b, gpointer data) {
 		if (err) { confirm(err->message); g_error_free(err); }
 		g_free(source);
 	}
-	g_object_unref(chooser);
+	gtk_widget_destroy(dialog);
 }
 
 static void paper_chosen(GtkButton *b, gpointer path) { save("wallpaper", path); }
@@ -187,38 +193,60 @@ static void display(void) {
 
 /* ---- sound (ALSA mixer) ---- */
 
-static void volume_changed(GtkRange *r, gpointer data) {
+static int level = 60; /* volume to return to after unmuting */
+static GtkWidget *mute_box;
+
+static void set_volume(int percent) {
 	char command[64];
-	snprintf(command, sizeof(command), "amixer -q -M sset Master %d%%", (int)gtk_range_get_value(r));
-	run(command);
+	snprintf(command, sizeof(command), "amixer -q -M sset Peblix %d%%", percent);
+	g_spawn_command_line_sync(command, NULL, NULL, NULL, NULL);
+}
+
+static void volume_changed(GtkRange *r, gpointer data) {
+	level = (int)gtk_range_get_value(r);
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute_box), FALSE);
+	set_volume(level);
 }
 
 static void muted(GtkToggleButton *b, gpointer data) {
-	run(gtk_toggle_button_get_active(b) ? "amixer -q sset Master mute" : "amixer -q sset Master unmute");
+	set_volume(gtk_toggle_button_get_active(b) ? 0 : level);
 }
 
 static void test_sound(GtkButton *b, gpointer data) { run("timeout 1 speaker-test -t sine -f 523"); }
 
+static char *read_volume(void) {
+	char *out = NULL;
+	int status = -1;
+	g_spawn_command_line_sync("amixer -M sget Peblix", &out, NULL, &status, NULL);
+	if (status == 0 && out && strstr(out, "%]")) return out;
+	g_free(out);
+	return NULL;
+}
+
 static void sound(void) {
 	GtkWidget *box = page("sound", "Sound");
-	char *out = NULL;
-	int status = -1, percent = 0;
-	g_spawn_command_line_sync("amixer -M sget Master", &out, NULL, &status, NULL);
-	char *at = out ? strstr(out, "%]") : NULL;
-	if (status != 0 || !at) {
-		text(box, "No sound card with a volume control was found.");
-		g_free(out);
+	char *out = read_volume();
+	if (!out) { /* playing a moment of silence creates the control */
+		g_spawn_command_line_sync("aplay -q -f cd -d 1 /dev/zero", NULL, NULL, NULL, NULL);
+		run("amixer -q sset Master 100% unmute");
+		set_volume(level);
+		out = read_volume();
+	}
+	if (!out) {
+		text(box, "No sound card was found.");
 		return;
 	}
+	char *at = strstr(out, "%]");
 	while (at > out && at[-1] != '[') at--;
-	percent = atoi(at);
+	int percent = atoi(at);
+	if (percent) level = percent;
 	text(box, "Volume");
 	GtkWidget *scale = add(box, gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 100, 1));
 	gtk_range_set_value(GTK_RANGE(scale), percent);
+	mute_box = add(box, gtk_check_button_new_with_label("Mute"));
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute_box), percent == 0);
 	g_signal_connect(scale, "value-changed", G_CALLBACK(volume_changed), NULL);
-	GtkWidget *mute = add(box, gtk_check_button_new_with_label("Mute"));
-	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(mute), strstr(out, "[off]") != NULL);
-	g_signal_connect(mute, "toggled", G_CALLBACK(muted), NULL);
+	g_signal_connect(mute_box, "toggled", G_CALLBACK(muted), NULL);
 	button(box, "Play test sound", G_CALLBACK(test_sound), NULL);
 	g_free(out);
 }
@@ -316,10 +344,47 @@ static void power(GtkButton *b, gpointer command) {
 	if (confirm("Are you sure? Unsaved work will be lost.")) run(command);
 }
 
+/* sudo checks the password for us */
+static gboolean password_ok(const char *password) {
+	GSubprocess *p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+		NULL, "sudo", "-k", "-S", "-p", "", "true", NULL);
+	if (!p) return FALSE;
+	char *line = g_strconcat(password, "\n", NULL);
+	gboolean ok = g_subprocess_communicate_utf8(p, line, NULL, NULL, NULL, NULL) && g_subprocess_get_successful(p);
+	g_free(line);
+	g_object_unref(p);
+	return ok;
+}
+
+static void factory_reset(GtkButton *b, gpointer data) {
+	GtkWidget *d = gtk_dialog_new_with_buttons("Factory reset", GTK_WINDOW(window), GTK_DIALOG_MODAL,
+		"Cancel", GTK_RESPONSE_CANCEL, "Continue", GTK_RESPONSE_OK, NULL);
+	gtk_dialog_set_default_response(GTK_DIALOG(d), GTK_RESPONSE_OK);
+	GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(d)), *entry = gtk_entry_new();
+	g_object_set(content, "margin", 12, "spacing", 8, NULL);
+	gtk_entry_set_visibility(GTK_ENTRY(entry), FALSE);
+	gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+	gtk_container_add(GTK_CONTAINER(content), gtk_label_new("Enter your password"));
+	gtk_container_add(GTK_CONTAINER(content), entry);
+	gtk_widget_show_all(d);
+	int answer = gtk_dialog_run(GTK_DIALOG(d));
+	gboolean ok = answer == GTK_RESPONSE_OK && password_ok(gtk_entry_get_text(GTK_ENTRY(entry)));
+	gtk_widget_destroy(d);
+	if (answer != GTK_RESPONSE_OK) return;
+	if (!ok) {
+		confirm("Wrong password. Nothing was changed.");
+		return;
+	}
+	if (!confirm("Erase ALL your files and settings and restart? This cannot be undone.")) return;
+	/* empty the home folder, then put the starter files back */
+	run("sh -c 'find \"$HOME\" -mindepth 1 -delete; cp -a /etc/skel/. \"$HOME\"; systemctl reboot'");
+}
+
 static void general(void) {
 	GtkWidget *box = page("general", "General");
 	button(box, "Run setup again", G_CALLBACK(setup_again), NULL);
 	button(box, "Reset all settings", G_CALLBACK(reset), NULL);
+	button(box, "Factory reset…", G_CALLBACK(factory_reset), NULL);
 	button(box, "Restart", G_CALLBACK(power), "systemctl reboot");
 	button(box, "Shut down", G_CALLBACK(power), "systemctl poweroff");
 }

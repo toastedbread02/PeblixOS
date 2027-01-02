@@ -40,7 +40,8 @@ chroot "$BUILD" bash -ec 'cd /tmp
     wayland-scanner private-code /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml xdg-shell.c
     cc -O2 -Wall -I. peblix-panel.c layer-shell.c xdg-shell.c -o peblix-panel $(pkg-config --cflags --libs wayland-client cairo)
     cc -O2 -Wall -Wno-deprecated-declarations peblix-files.c -o peblix-files $(pkg-config --cflags --libs gtk+-3.0)
-    cc -O2 -Wall -Wno-deprecated-declarations peblix-settings.c -o peblix-settings $(pkg-config --cflags --libs gtk+-3.0)'
+    cc -O2 -Wall -Wno-deprecated-declarations peblix-settings.c -o peblix-settings $(pkg-config --cflags --libs gtk+-3.0)
+    for app in launcher monitor; do cc -O2 -Wall -Wno-deprecated-declarations peblix-$app.c -o peblix-$app $(pkg-config --cflags --libs gtk+-3.0 gio-unix-2.0); done'
 
 mounts "$ROOT"
 
@@ -55,7 +56,7 @@ cp -r boot/plymouth/peblix "$ROOT/usr/share/plymouth/themes/"
 
 chroot "$ROOT" apt-get update
 chroot "$ROOT" apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-confold $(cat config/packages.list) "$KERNEL"
-install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$BUILD/tmp/peblix-files" "$BUILD/tmp/peblix-settings" "$ROOT/usr/bin/"
+install -m755 "$BUILD/tmp/peblix-wm" "$BUILD/tmp/peblix-panel" "$BUILD/tmp/peblix-files" "$BUILD/tmp/peblix-settings" "$BUILD/tmp/peblix-launcher" "$BUILD/tmp/peblix-monitor" "$ROOT/usr/bin/"
 ln -sf "/usr/share/zoneinfo/${TIMEZONE:-Europe/Zurich}" "$ROOT/etc/localtime" # until Settings can change it
 echo '[ -r ~/.config/peblix/timezone ] && export TZ=$(cat ~/.config/peblix/timezone)' >> "$ROOT/etc/bash.bashrc"
 chroot "$ROOT" useradd -m -G sudo,audio -s /bin/bash peblix

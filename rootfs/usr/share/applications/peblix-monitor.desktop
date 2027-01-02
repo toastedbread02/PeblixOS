@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Exec=peblix-monitor
+Icon=utilities-system-monitor

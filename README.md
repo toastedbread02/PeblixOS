@@ -28,3 +28,5 @@ First run shows a setup screen (`peblix-panel welcome`): time zone and keyboard,
 `shell/peblix-settings.c` changes wallpaper, keyboard and time zone; choices are shared with setup via `shell/choices.h`.
 
 Settings pages: appearance, display, sound (ALSA), keyboard, mouse, date and time, general, about. Network, Bluetooth and users come in Stage 4.
+
+Apps: Alt+Space or the grid icon opens the launcher; `peblix-monitor` is the system monitor. Factory reset (Settings > General) asks for the password.

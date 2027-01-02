@@ -233,6 +233,9 @@ static bool handle_keybinding(struct tinywl_server *server, xkb_keysym_t sym) {
 	 * This function assumes Alt is held down.
 	 */
 	switch (sym) {
+	case XKB_KEY_space:
+		spawn("peblix-launcher");
+		break;
 	case XKB_KEY_Return:
 		spawn("foot");
 		break;
@@ -890,7 +893,7 @@ static void xdg_toplevel_map(struct wl_listener *listener, void *data) {
 			y = other->scene_tree->node.y + (theirs.height - mine.height) / 2;
 		}
 	}
-	wlr_scene_node_set_position(&toplevel->scene_tree->node, x, y);
+	wlr_scene_node_set_position(&toplevel->scene_tree->node, x < 0 ? 0 : x, y < 60 ? 60 : y);
 	focus_toplevel(toplevel, toplevel->xdg_toplevel->base->surface);
 }
 

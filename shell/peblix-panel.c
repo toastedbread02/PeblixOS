@@ -22,7 +22,8 @@
 #define STEP 68 /* icon + gap */
 
 /* dock entries; only things that really exist go here */
-static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}, {"peblix-files", NULL}, {"peblix-settings", ""}}; /* NULL = folder, "" = gear */
+static const struct { const char *cmd, *glyph; } apps[] = {{"foot", ">_"}, {"peblix-files", NULL}, {"peblix-settings", ""},
+	{"peblix-launcher", "::"}, {"peblix-monitor", "~"}}; /* NULL = folder, "" = gear, "::" = grid, "~" = graph */
 #define APPS ((int)(sizeof(apps) / sizeof(apps[0])))
 static int wallpaper, dock, welcome, height = HEIGHT, hover = -1;
 
@@ -207,6 +208,11 @@ static void draw(void) {
 				cairo_new_sub_path(c);
 				cairo_arc_negative(c, x + 28, 42, 5, 6.2832, 0);
 				cairo_fill(c);
+			} else if (apps[i].glyph && apps[i].glyph[0] == ':') { /* app grid */
+				for (int k = 0; k < 9; k++) rounded(c, x + 13 + k % 3 * 11, 27 + k / 3 * 11, 8, 8, 2), cairo_fill(c);
+			} else if (apps[i].glyph && apps[i].glyph[0] == '~') { /* graph */
+				static const int h[] = {14, 26, 20, 32};
+				for (int k = 0; k < 4; k++) rounded(c, x + 11 + k * 9, 58 - h[k], 6, h[k], 2), cairo_fill(c);
 			} else if (apps[i].glyph) {
 				cairo_move_to(c, x + 14, 50);
 				cairo_show_text(c, apps[i].glyph);

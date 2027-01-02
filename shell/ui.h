@@ -12,7 +12,7 @@ static void apply_theme(void) {
 		"headerbar { background: #5f8f99; color: #fffdfa; border: none; box-shadow: none; min-height: 34px; padding: 0 6px; }"
 		"headerbar:backdrop { background: #3f5d63; }"
 		"headerbar button { color: #fffdfa; background: none; border: none; box-shadow: none; min-height: 24px; min-width: 24px; }"
-		"window, iconview, list, row, stacksidebar, entry { background: #%06x; color: #%06x; }"
+		"window, iconview, list, row, stacksidebar, entry, treeview.view { background: #%06x; color: #%06x; }"
 		"label, radiobutton, checkbutton { color: #%06x; }"
 		"button, #bar button { background: #%06x; color: #%06x; border: none; box-shadow: none; text-shadow: none; border-radius: 10px; padding: 4px 12px; }"
 		"button:hover, #bar button:hover { background: #%06x; color: #2b3438; }"
